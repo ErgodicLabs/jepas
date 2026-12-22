@@ -221,3 +221,17 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+
+# Datasets, checkpoints, and experiment artifacts
+data/
+checkpoints/
+runs/
+outputs/
+*.pt
+*.pth
+*.safetensors
+*.parquet
+*.tar
+*.tar.gz
+.DS_Store

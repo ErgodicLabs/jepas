@@ -1,2 +1,24 @@
 # jepas
-Playing with JEPA models.
+
+Hands-on experiments with **Joint-Embedding Predictive Architectures (JEPAs)**—models that learn representations by predicting abstract target embeddings from context in latent space rather than reconstructing raw pixels, waveforms, or tokens.
+
+## Experiments
+
+| Directory | Modality | Task | Status |
+| :--- | :--- | :--- | :--- |
+| [manga-dialogue-jepa](./manga-dialogue-jepa) | Vision → Text Embedding | Predict the semantic embedding of a masked speech bubble from a manga panel and target box coordinates | Planning / v1 |
+
+---
+
+## Reference: The JEPA Landscape
+
+A quick taxonomy of JEPA variants across modalities and training formulations:
+
+| Family | Notable Models | Core Idea |
+| :--- | :--- | :--- |
+| **Static Vision & 3D** | I-JEPA, Point-JEPA, 3D-JEPA | Mask spatial blocks/patches and predict their latent embeddings from visible context. |
+| **Video & Temporal** | V-JEPA, V-JEPA 2, MC-JEPA | Extend masking across space and time to learn motion, object permanence, and intuitive physics. |
+| **Action-Conditioned & Robotics** | V-JEPA 2-AC, ACT-JEPA, H-JEPA | Condition future latent-state predictions on actions for latent-space planning and control. |
+| **Multimodal & Language** | VL-JEPA, LLM-JEPA | Predict continuous semantic text embeddings instead of autoregressive tokens; optionally decode selectively. |
+| **Audio, Graphs & Structured** | A-JEPA, T-JEPA, Graph-JEPA, Brain-JEPA | Masked latent prediction on spectrograms, tabular features, subgraphs, and neural time series. |
+| **Collapse Prevention** | LeJEPA (SIGReg) | Replaces EMA teacher-student / stop-gradient heuristics with Sketched Isotropic Gaussian Regularization. |
