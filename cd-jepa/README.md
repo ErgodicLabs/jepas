@@ -96,6 +96,8 @@ uv run cdjepa data encode
 uv run cdjepa eval build
 ```
 
+See [Data Preparation, Baselines, and SONAR Round-Trip Verification](./docs/data-prep-and-roundtrip.md) for the prepared split counts (17,719 panels, 36,357 dialogue bubbles), centroid baseline scores, masking spot-check grid, and ground-truth SONAR round-trip decodes.
+
 ### 3. Input Masking (On the Fly)
 
 * Crop each panel from its page image and resize to `384×384`.
@@ -113,7 +115,7 @@ Training jointly optimizes four terms in $\mathbb{R}^{1024}$:
 1. **Homomorphic Identity Loss:**
    $$\mathcal{L}_{\text{homo}} = \Big\| E_V(I_{\setminus S}) + \sum_{i \in S} E_{\text{SONAR}}(t_i) - E_V(I_{\text{unmasked}}) \Big\|_2^2$$
 2. **SIGReg on Masked Panel Embeddings (prevents collapse):**
-   Applies Sketched Isotropic Gaussian Regularization to $E_V(I_{\text{all masked}})$ across random 1D projections so masked panel embeddings maintain full-rank spread rather than collapsing to a constant $c$.
+   Applies Sketched Isotropic Gaussian Regularization to scale-matched $E_V(I_{\text{all masked}}) / \sigma_{\text{SONAR}}$ ($\sigma_{\text{SONAR}} \approx 0.00589$) across random 1D projections so masked panel embeddings maintain full-rank spread at SONAR's native vector norm (~0.215) rather than collapsing to a constant $c$.
 3. **Relational Visual Anchor to Frozen `SigLIP2` (preserves visual semantics):**
    Matches the pairwise cosine similarity matrix of $E_V(I_{\text{all masked}})$ across each batch to the pairwise cosine similarity matrix of frozen initial `SigLIP2` pooled features $f_{\text{ref}}(I_{\text{all masked}})$:
    $$\mathcal{L}_{\text{vis}} = \big\| \text{CosSim}\big(E_V(I_{\text{all masked}})\big) - \text{CosSim}\big(f_{\text{ref}}(I_{\text{all masked}})\big) \big\|_F^2$$
