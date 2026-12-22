@@ -34,6 +34,12 @@ Masked Comic Panel (224x224)          Target Speech-Bubble Text
            ▼                                     ▼
   Predicted Embedding ŝ_y  ◄──── Loss ────►  Target Embedding s_y
        (384-dim, L2)                            (384-dim, L2)
+           │
+           ▼  (post-hoc evaluation only, trained separately)
+  Read-Out Decoder (MLP → frozen small LLM)
+           │
+           ▼
+  Decoded Dialogue Text (human-readable)
 ```
 
 * **Context Encoder ($X$):** `facebook/dinov2-small` (Vision Transformer Small, patch size 14, 22M parameters), producing a spatial grid of patch embeddings $S_x \in \mathbb{R}^{N \times 384}$ from the masked panel.
@@ -73,16 +79,28 @@ Masked Comic Panel (224x224)          Target Speech-Bubble Text
   * **Epochs 3–15 (joint fine-tuning):** Unfreeze the vision encoder at a lower learning rate (`lr = 1e-5`) alongside the predictor (`lr = 3e-4`) so visual features adapt to comic line art, screentones, and ink styles without destabilizing early training.
 * **Checkpointing:** Save best validation Recall@1 checkpoint locally (excluded from git via `.gitignore`).
 
-### 6. Evaluation Protocol (No Decoder Required)
+### 6. Post-Hoc Read-Out Decoder (Human-Readable Output)
 
-1. **Dialogue Cloze Retrieval (Quantitative):**
+Core CD-JEPA training stays strictly in embedding space so token-level cross-entropy gradients do not distort the latent predictor. To inspect predictions in plain English, we train a separate lightweight read-out decoder after JEPA training:
+
+* **Architecture:** A 2-layer MLP projecting a single 384-dim `bge-small-en-v1.5` vector into a short prefix (for example, 4–8 soft prompt tokens) fed into a frozen small language model (`Qwen/Qwen2.5-0.5B` or `HuggingFaceTB/SmolLM2-360M`).
+* **Training:** Trained only on the cached training dialogue pairs `(s_y → ocr_text)` using standard next-token cross-entropy—no images required.
+* **Inference:** At evaluation time, pass CD-JEPA's predicted vector $\hat{s}_y$ through the frozen read-out decoder to generate open-ended dialogue for any masked speech bubble, alongside the ground-truth text and top-3 retrieved lines.
+
+### 7. Evaluation Protocol
+
+1. **Dialogue Cloze Retrieval (Quantitative, No Decoder):**
    * For each masked bubble in validation and test splits, rank its true embedding $s_y$ against $K = 9$ (1-in-10) and $K = 49$ (1-in-50) distractor dialogue embeddings sampled from the same split using cosine similarity $\cos(\hat{s}_y, s_{\text{cand}})$.
    * Report **Recall@1**, **Recall@5**, and **Mean Reciprocal Rank (MRR)**.
 2. **Sanity-Check Baselines:**
    * **Random chance:** 10% Recall@1 (1-in-10) and 2% Recall@1 (1-in-50).
    * **Mean-embedding centroid:** Always output the L2-normalized mean training dialogue vector to verify the model is not merely hedging toward average text.
-3. **Qualitative Inspection:**
-   * Render held-out masked panels alongside the ground-truth hidden text and the **top-3 nearest-neighbor lines** retrieved from the test dialogue bank.
+3. **Human-Readable Qualitative Evaluation:**
+   * Render a grid of held-out masked comic panels showing, for each target bubble:
+     * The ground-truth hidden text (`ocr_text`),
+     * The **top-3 nearest-neighbor lines** retrieved from the test dialogue bank by $\hat{s}_y$, and
+     * The **decoded dialogue** generated from $\hat{s}_y$ by the post-hoc read-out decoder.
+   * Also check decoder fidelity directly on ground-truth embeddings (`s_y → decoded text`) to separate JEPA prediction error from decoder reconstruction error.
 
 ---
 
