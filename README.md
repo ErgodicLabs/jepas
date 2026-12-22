@@ -6,7 +6,7 @@ Hands-on experiments with **Joint-Embedding Predictive Architectures (JEPAs)**�
 
 | Directory | Modality | Task | Status |
 | :--- | :--- | :--- | :--- |
-| [manga-dialogue-jepa](./manga-dialogue-jepa) | Vision → Text Embedding | Predict the semantic embedding of a masked speech bubble from a manga panel and target box coordinates | Planning / v1 |
+| [cd-jepa](./cd-jepa) | Vision → Text Embedding | **Comic Dialogue JEPA (CD-JEPA):** Predict the semantic embedding of a masked speech bubble from a comic panel and target box coordinates | Planning / v1 |
 
 ---
 
