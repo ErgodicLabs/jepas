@@ -4,9 +4,18 @@ Hands-on experiments with **Joint-Embedding Predictive Architectures (JEPAs)**â€
 
 ## Experiments
 
-| Directory | Modality | Task | Status |
-| :--- | :--- | :--- | :--- |
-| [cd-jepa](./cd-jepa) | Vision + Text (SONAR Space) | **Comic Dialogue JEPA (CD-JEPA):** Homomorphic additive embedding space (`masked + dialogue = unmasked`) in frozen Meta SONAR space with visual dialogue prediction and zero-training text decoding | Planning / v1 |
+| Directory | CLI | Modality | Task | Status |
+| :--- | :--- | :--- | :--- | :--- |
+| [cd-jepa](./cd-jepa) | `cdjepa` | Vision + Text (SONAR Space) | **Comic Dialogue JEPA (CD-JEPA):** Homomorphic additive embedding space (`masked + dialogue = unmasked`) in frozen Meta SONAR space with visual dialogue prediction and zero-training text decoding | Data prep / v1 |
+
+## Workspace Usage
+
+This repository is a top-level `uv` workspace. From the repository root:
+
+```sh
+uv sync
+uv run cdjepa --help
+```
 
 ---
 

@@ -62,12 +62,39 @@ Unmasked Panel I           Masked Panel I_{\S}            Dialogue Text t_i
 
 ### 2. Data and Splits
 
-* **v1 Dataset:** [`masterofaudio2077/manga-magi-pages`](https://huggingface.co/datasets/masterofaudio2077/manga-magi-pages) — English manga pages with pre-extracted panel boxes, speech-bubble text boxes, dialogue confidence scores, and optical character recognition (OCR) text (`ocr_text`).
-* **v1 Scope:** First **3 Parquet shards** (~3,000 pages, yielding ~12K–18K panels and ~25K–40K dialogue bubbles) for fast iteration before scaling to all shards or adding public-domain Western comics (`emanuelevivoli/comix-v0_1-pages`).
+* **In-Domain Training and Eval Dataset:** [`masterofaudio2077/manga-magi-pages`](https://huggingface.co/datasets/masterofaudio2077/manga-magi-pages) (pinned commit `7484037842ac78638d447b6878021312fe953657`) — English manga pages with pre-extracted panel boxes, speech-bubble text boxes, dialogue confidence scores, and optical character recognition (OCR) text (`ocr_text`).
+  * `manga_train`: Shards `train-00000.parquet` through `train-00002.parquet` (~3,000 pages).
+  * `manga_val` / `manga_test`: Held-out shard `train-00003.parquet` (~1,000 pages), sorted by `page_id` and split contiguously 50/50 so contiguous scrape batches stay together.
+* **Cross-Domain Held-Out Entire Comic Books:** [`emanuelevivoli/comix-v0_1-pages-tiny`](https://huggingface.co/datasets/emanuelevivoli/comix-v0_1-pages-tiny) (`CC0-1.0` Public Domain Western comics).
+  * `comix_val`: 2 complete validation books (`pages-validation-00068.tar`, `pages-validation-00095.tar`, 88 pages).
+  * `comix_test`: 3 complete test books (`pages-test-00059.tar`, `pages-test-00081.tar`, `pages-test-00094.tar`, 148 pages).
+  * Dialogue text for these 5 held-out books is extracted once via `Qwen/Qwen2.5-VL-3B-Instruct`.
 * **Filtering:**
-  * Keep text boxes with `dialog_confidences >= 0.5` to drop sound effects and background lettering.
-  * Keep entries with non-empty `ocr_text` (at least 4 characters) assigned to an enclosing panel (`text_panel`).
-* **Splits:** **85% train / 7.5% validation / 7.5% test**, partitioned strictly by `page_id` so panels from the same page never cross splits.
+  * Keep panels at least `64×64` pixels and text boxes at least `16×16` pixels.
+  * Keep manga text boxes with `dialog_confidences >= 0.5` and non-empty `ocr_text` (at least 4 characters) assigned to an enclosing panel (`text_panel`).
+  * Keep CoMix story pages (`page_class == "story"`) with Magi detection score `>= 0.45`, containment `>= 0.5` inside an enclosing panel, and OCR text of at least 4 characters.
+
+### Reproducing Data Preparation
+
+From the repository root (the `uv` workspace root):
+
+```sh
+uv sync
+
+hf download masterofaudio2077/manga-magi-pages \
+  data/train-00000.parquet data/train-00001.parquet data/train-00002.parquet data/train-00003.parquet \
+  --repo-type dataset --revision 7484037842ac78638d447b6878021312fe953657 --local-dir cd-jepa/data/raw/manga
+
+hf download emanuelevivoli/comix-v0_1-pages-tiny \
+  pages-validation-00068.tar pages-validation-00095.tar \
+  pages-test-00059.tar pages-test-00081.tar pages-test-00094.tar \
+  --repo-type dataset --local-dir cd-jepa/data/raw/comix
+
+uv run cdjepa data prepare
+uv run cdjepa data ocr
+uv run cdjepa data encode
+uv run cdjepa eval build
+```
 
 ### 3. Input Masking (On the Fly)
 
