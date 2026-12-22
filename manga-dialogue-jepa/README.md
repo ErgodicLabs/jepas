@@ -4,6 +4,27 @@ A multimodal Joint-Embedding Predictive Architecture (JEPA) experiment that pred
 
 ---
 
+## Setup
+
+Requires [uv](https://docs.astral.sh/uv/) and Python 3.12+. `pyproject.toml` pulls `torch` and `torchvision` from the PyTorch CUDA 13.0 wheel index (`cu130`); change that index to match your driver.
+
+```sh
+cd manga-dialogue-jepa
+uv sync
+uv run python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
+```
+
+Checks:
+
+```sh
+uv run ruff check src tests
+uv run ruff format --check src tests
+uv run mypy src tests
+uv run pytest -q
+```
+
+---
+
 ## Hypothesis
 
 Given a manga panel whose speech bubbles have been masked out, plus the bounding box coordinates $z$ of a target bubble, a vision encoder and lightweight latent predictor can infer enough about characters, expressions, poses, action, and bubble geometry (e.g., tail direction, bubble shape) to predict the semantic text embedding of the hidden dialogue well above chance and centroid baselines.
