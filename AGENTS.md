@@ -45,13 +45,13 @@ git diff --check
 git diff --cached --check
 ```
 
-When touching a Python experiment package (such as `cd-jepa/` once code is added), also run from that directory:
+When touching `cd-jepa/`, run from the repository root (or from `cd-jepa/`):
 
 ```sh
-uv run ruff check src tests
-uv run ruff format --check src tests
-uv run mypy src tests
-uv run pytest -q
+uv run ruff check cd-jepa/src cd-jepa/tests
+uv run ruff format --check cd-jepa/src cd-jepa/tests
+uv run mypy cd-jepa/src cd-jepa/tests
+uv run pytest -q cd-jepa/tests
 ```
 
 As new experiments and tooling are added, record their exact lint, format, type-check, and test commands here and run every applicable check before committing.
