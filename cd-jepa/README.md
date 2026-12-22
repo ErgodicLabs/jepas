@@ -98,6 +98,18 @@ uv run cdjepa eval build
 
 See [Data Preparation, Baselines, and SONAR Round-Trip Verification](./docs/data-prep-and-roundtrip.md) for the prepared split counts (17,719 panels, 36,357 dialogue bubbles), centroid baseline scores, masking spot-check grid, and ground-truth SONAR round-trip decodes.
 
+### Reproducing Training and Evaluation
+
+From the repository root:
+
+```sh
+uv run cdjepa train --run-name v1_baseline --epochs 1 --warmup-epochs 1 --batch-size 32
+uv run cdjepa train --run-name v1_baseline_joint --init-from cd-jepa/runs/v1_baseline/best.pt --epochs 2 --warmup-epochs 0 --batch-size 32
+uv run cdjepa eval run --checkpoint cd-jepa/runs/v1_baseline_joint/best.pt
+```
+
+See [CD-JEPA v1 Baseline Results](./docs/v1-baseline-results.md) for full 4-split metrics, collapse diagnostics, and SONAR-decoded visual evaluation examples.
+
 ### 3. Input Masking (On the Fly)
 
 * Crop each panel from its page image and resize to `384×384`.

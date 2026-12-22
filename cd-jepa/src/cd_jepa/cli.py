@@ -2,8 +2,10 @@ import argparse
 from importlib.metadata import version
 from pathlib import Path
 
-from cd_jepa.build_eval import SONAR_DECODER_ID, run_build_eval
+from cd_jepa.build_eval import EVAL_SPLITS, SONAR_DECODER_ID, run_build_eval
 from cd_jepa.encode_targets import SIGLIP2_MODEL_ID, SONAR_ENCODER_ID, run_encode_targets
+from cd_jepa.evaluate import run_full_eval
+from cd_jepa.model import DEFAULT_VISION_BACKBONE
 from cd_jepa.ocr_comix import run_comix_ocr
 from cd_jepa.prepare_data import (
     print_summary,
@@ -11,8 +13,11 @@ from cd_jepa.prepare_data import (
     process_manga_shards,
     write_processed_tables,
 )
+from cd_jepa.train import TrainConfig, run_train
 
-DEFAULT_DATA_DIR = Path(__file__).resolve().parents[2] / "data"
+PACKAGE_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_DATA_DIR = PACKAGE_ROOT / "data"
+DEFAULT_RUNS_DIR = PACKAGE_ROOT / "runs"
 
 
 def handle_data_prepare(args: argparse.Namespace) -> None:
@@ -63,6 +68,46 @@ def handle_eval_build(args: argparse.Namespace) -> None:
     )
 
 
+def handle_eval_run(args: argparse.Namespace) -> None:
+    output_dir = args.output_dir or args.checkpoint.parent
+    run_full_eval(
+        checkpoint_path=args.checkpoint,
+        processed_dir=args.processed_dir,
+        output_dir=output_dir,
+        splits=tuple(args.splits),
+        sonar_decoder_id=args.sonar_decoder_id,
+        batch_size=args.batch_size,
+        num_workers=args.num_workers,
+    )
+
+
+def handle_train(args: argparse.Namespace) -> None:
+    cfg = TrainConfig(
+        processed_dir=args.processed_dir,
+        output_dir=args.runs_dir / args.run_name,
+        vision_model_id=args.vision_model_id,
+        epochs=args.epochs,
+        warmup_epochs=args.warmup_epochs,
+        batch_size=args.batch_size,
+        num_workers=args.num_workers,
+        lr_head=args.lr_head,
+        lr_backbone=args.lr_backbone,
+        weight_decay=args.weight_decay,
+        grad_clip=args.grad_clip,
+        w_homo=args.w_homo,
+        w_sigreg=args.w_sigreg,
+        w_vis=args.w_vis,
+        w_pred=args.w_pred,
+        pred_reg=args.pred_reg,
+        w_pred_reg=args.w_pred_reg,
+        seed=args.seed,
+        log_every=args.log_every,
+        init_from=args.init_from,
+    )
+    best_path = run_train(cfg)
+    print(f"Training complete. Best checkpoint: {best_path}")
+
+
 def generate_data_cli() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Prepare comic panels, run OCR, and cache frozen embeddings."
@@ -111,7 +156,7 @@ def generate_data_cli() -> argparse.ArgumentParser:
 
 def generate_eval_cli() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Build frozen evaluation sets, baselines, and qualitative checks."
+        description="Build frozen evaluation sets and run quantitative + SONAR-decoded evals."
     )
     parser.set_defaults(func=lambda _: parser.print_help())
     subparsers = parser.add_subparsers()
@@ -126,6 +171,53 @@ def generate_eval_cli() -> argparse.ArgumentParser:
     build.add_argument("--pad-frac", type=float, default=0.08)
     build.set_defaults(func=handle_eval_build)
 
+    run = subparsers.add_parser(
+        "run",
+        help="Evaluate a trained CD-JEPA checkpoint on held-out Manga and CoMix splits.",
+    )
+    run.add_argument("--checkpoint", type=Path, required=True)
+    run.add_argument("--processed-dir", type=Path, default=DEFAULT_DATA_DIR / "processed")
+    run.add_argument("--output-dir", type=Path, default=None)
+    run.add_argument("--splits", nargs="+", default=list(EVAL_SPLITS))
+    run.add_argument("--sonar-decoder-id", type=str, default=SONAR_DECODER_ID)
+    run.add_argument("--batch-size", type=int, default=64)
+    run.add_argument("--num-workers", type=int, default=4)
+    run.set_defaults(func=handle_eval_run)
+
+    return parser
+
+
+def generate_train_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Train CD-JEPA with homomorphic, SIGReg, visual anchor, and prediction losses."
+    )
+    parser.add_argument("--run-name", type=str, default="v1_baseline")
+    parser.add_argument("--processed-dir", type=Path, default=DEFAULT_DATA_DIR / "processed")
+    parser.add_argument("--runs-dir", type=Path, default=DEFAULT_RUNS_DIR)
+    parser.add_argument("--vision-model-id", type=str, default=DEFAULT_VISION_BACKBONE)
+    parser.add_argument("--epochs", type=int, default=6)
+    parser.add_argument("--warmup-epochs", type=int, default=1)
+    parser.add_argument("--batch-size", type=int, default=32)
+    parser.add_argument("--num-workers", type=int, default=4)
+    parser.add_argument("--lr-head", type=float, default=3e-4)
+    parser.add_argument("--lr-backbone", type=float, default=1e-5)
+    parser.add_argument("--weight-decay", type=float, default=1e-2)
+    parser.add_argument("--grad-clip", type=float, default=1.0)
+    parser.add_argument("--w-homo", type=float, default=1.0)
+    parser.add_argument("--w-sigreg", type=float, default=0.5)
+    parser.add_argument("--w-vis", type=float, default=2.0)
+    parser.add_argument("--w-pred", type=float, default=1.0)
+    parser.add_argument(
+        "--pred-reg",
+        type=str,
+        choices=["none", "sigreg", "infonce"],
+        default="none",
+    )
+    parser.add_argument("--w-pred-reg", type=float, default=0.2)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--log-every", type=int, default=50)
+    parser.add_argument("--init-from", type=Path, default=None)
+    parser.set_defaults(func=handle_train)
     return parser
 
 
@@ -148,6 +240,14 @@ def generate_cli() -> argparse.ArgumentParser:
         parents=[data_parser],
         add_help=False,
         help=data_parser.description,
+    )
+
+    train_parser = generate_train_parser()
+    subparsers.add_parser(
+        "train",
+        parents=[train_parser],
+        add_help=False,
+        help=train_parser.description,
     )
 
     eval_parser = generate_eval_cli()
