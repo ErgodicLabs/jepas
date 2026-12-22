@@ -6,7 +6,7 @@ Hands-on experiments with **Joint-Embedding Predictive Architectures (JEPAs)**â€
 
 | Directory | Modality | Task | Status |
 | :--- | :--- | :--- | :--- |
-| [manga-dialogue-jepa](./manga-dialogue-jepa) | Vision â†’ Text Embedding | Predict the semantic embedding of a masked speech bubble from a manga panel and target box coordinates | Planning / v1 |
+| [cd-jepa](./cd-jepa) | Vision + Text (SONAR Space) | **Comic Dialogue JEPA (CD-JEPA):** Homomorphic additive embedding space (`masked + dialogue = unmasked`) in frozen Meta SONAR space with visual dialogue prediction and zero-training text decoding | Planning / v1 |
 
 ---
 

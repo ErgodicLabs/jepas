@@ -6,7 +6,7 @@ This is a public repository of hands-on experiments with Joint-Embedding Predict
 
 A JEPA learns representations by predicting an abstract embedding of a masked or target input from context in a shared representation space, rather than reconstructing raw pixels, waveforms, or text tokens.
 
-The root `README.md` serves as the index of experiments in this repository. Each experiment lives in its own top-level directory (for example, `manga-dialogue-jepa/`) with a `README.md` describing the hypothesis, data, model, training setup, and evaluation protocol.
+The root `README.md` serves as the index of experiments in this repository. Each experiment lives in its own top-level directory (for example, `cd-jepa/`) with a `README.md` describing the hypothesis, data, model, training setup, and evaluation protocol.
 
 ## Writing
 
@@ -45,7 +45,7 @@ git diff --check
 git diff --cached --check
 ```
 
-When touching a Python experiment package (such as `manga-dialogue-jepa/` once code is added), also run from that directory:
+When touching a Python experiment package (such as `cd-jepa/` once code is added), also run from that directory:
 
 ```sh
 uv run ruff check src tests
