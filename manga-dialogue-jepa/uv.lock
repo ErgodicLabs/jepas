@@ -570,8 +570,10 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "datasets" },
+    { name = "huggingface-hub" },
     { name = "numpy" },
     { name = "pillow" },
+    { name = "pyarrow" },
     { name = "sentence-transformers" },
     { name = "torch" },
     { name = "torchvision" },
@@ -588,8 +590,10 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "datasets", specifier = ">=4.0" },
+    { name = "huggingface-hub", specifier = ">=2.8.0" },
     { name = "numpy", specifier = ">=2.0" },
     { name = "pillow", specifier = ">=11.0" },
+    { name = "pyarrow", specifier = ">=27.0.0" },
     { name = "sentence-transformers", specifier = ">=5.1" },
     { name = "torch", specifier = ">=2.9", index = "https://download.pytorch.org/whl/cu130" },
     { name = "torchvision", specifier = ">=0.24", index = "https://download.pytorch.org/whl/cu130" },
