@@ -16,6 +16,7 @@ from cd_jepa.build_eval import (
     SONAR_DECODER_ID,
     decode_sonar_vectors,
     evaluate_cloze_retrieval,
+    rescale_embeddings_to_norm,
 )
 from cd_jepa.dataset import ComicDialogueDataset
 from cd_jepa.losses import effective_rank
@@ -306,7 +307,11 @@ def run_full_eval(
         if device.type == "cuda":
             torch.cuda.empty_cache()
 
-        all_decode_in = torch.cat([gt_vecs, homo_vecs, pred_vecs], dim=0)
+        # Match predicted/homomorphic vector norms to SONAR's native mean norm before decoding.
+        mean_sonar_norm = float(sonar_bank.float().norm(dim=-1).mean().item())
+        homo_vecs_decode = rescale_embeddings_to_norm(homo_vecs, mean_sonar_norm)
+        pred_vecs_decode = rescale_embeddings_to_norm(pred_vecs, mean_sonar_norm)
+        all_decode_in = torch.cat([gt_vecs, homo_vecs_decode, pred_vecs_decode], dim=0)
         all_decoded = decode_sonar_vectors(all_decode_in, sonar_decoder_id, device=device)
         n_q = len(qual_items)
         gt_decoded = all_decoded[:n_q]

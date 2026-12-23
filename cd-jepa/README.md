@@ -108,7 +108,7 @@ uv run cdjepa train --run-name v1_baseline_joint --init-from cd-jepa/runs/v1_bas
 uv run cdjepa eval run --checkpoint cd-jepa/runs/v1_baseline_joint/best.pt
 ```
 
-See [CD-JEPA v1 Baseline Results](./docs/v1-baseline-results.md) for full 4-split metrics, collapse diagnostics, and SONAR-decoded visual evaluation examples.
+See [CD-JEPA v1 Baseline Results](./docs/v1-baseline-results.md) for the pure-MSE baseline metrics, and [CD-JEPA Anti-Averaging Regularization Ablation Study](./docs/v1-anti-averaging-ablation.md) for the controlled comparison of `none`, `sigreg`, and `infonce` predictor regularizers, full term and loss definitions, loss curves, and norm-matched SONAR decodes.
 
 ### 3. Input Masking (On the Fly)
 
