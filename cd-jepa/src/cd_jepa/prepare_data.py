@@ -11,13 +11,68 @@ import pyarrow.parquet as pq
 from PIL import Image
 from tqdm import tqdm
 
-from cd_jepa.masking import assign_text_to_panel, normalize_box_to_panel
+from cd_jepa.masking import assign_text_to_panel, box_containment, normalize_box_to_panel
 
 MIN_PANEL_SIDE = 64
 MIN_BUBBLE_SIDE = 16
 MIN_DIALOG_CONFIDENCE = 0.5
 MIN_OCR_CHARS = 4
 MIN_COMIX_SCORE = 0.45
+OVERLAP_MASK_CONTAINMENT = 0.3
+
+
+def resolve_manga_train_shards(
+    manga_dir: Path,
+    train_shards: list[str],
+    eval_shard: str,
+) -> list[str]:
+    if len(train_shards) == 1 and train_shards[0].lower() == "auto":
+        data_dir = manga_dir / "data"
+        discovered = sorted(
+            p.name for p in data_dir.glob("train-*.parquet") if p.name != eval_shard
+        )
+        if not discovered:
+            raise FileNotFoundError(f"No train-*.parquet shards found in {data_dir}")
+        return discovered
+    return train_shards
+
+
+def append_unique_norm_box(
+    boxes: list[list[float]],
+    norm_box: tuple[float, float, float, float],
+    tol: float = 1e-4,
+) -> None:
+    for existing in boxes:
+        if all(abs(existing[i] - norm_box[i]) <= tol for i in range(4)):
+            return
+    boxes.append(list(norm_box))
+
+
+def apply_cached_comix_ocr(
+    bubble_rows: list[dict[str, Any]],
+    reuse_comix_ocr_from: Path | None,
+) -> int:
+    if reuse_comix_ocr_from is None:
+        return 0
+    cached_rows = pq.read_table(reuse_comix_ocr_from).to_pylist()
+    ocr_by_uid = {
+        str(r["bubble_uid"]): str(r["ocr_text"])
+        for r in cached_rows
+        if r.get("source") == "comix" and str(r.get("ocr_text", "")).strip()
+    }
+    restored = 0
+    kept: list[dict[str, Any]] = []
+    for row in bubble_rows:
+        if row["source"] != "comix":
+            kept.append(row)
+            continue
+        cached = ocr_by_uid.get(str(row["bubble_uid"]))
+        if cached is not None:
+            row["ocr_text"] = cached
+            kept.append(row)
+            restored += 1
+    bubble_rows[:] = kept
+    return restored
 
 
 def decode_parquet_image(image_cell: Any) -> Image.Image:
@@ -51,7 +106,8 @@ def process_manga_shards(
     panel_rows: list[dict[str, Any]] = []
     bubble_rows: list[dict[str, Any]] = []
 
-    all_shards = [*train_shards, eval_shard]
+    resolved_train_shards = resolve_manga_train_shards(manga_dir, train_shards, eval_shard)
+    all_shards = [*resolved_train_shards, eval_shard]
     for shard_name in all_shards:
         shard_path = manga_dir / "data" / shard_name
         table = pq.read_table(shard_path)
@@ -87,6 +143,16 @@ def process_manga_shards(
             valid_bubbles_by_panel: dict[int, list[dict[str, Any]]] = {}
 
             for t_idx, t_box in enumerate(texts):
+                # Mask every overlapping detected text box (including unassigned/adjacent ones)
+                # so readable text cannot leak into all-masked panel crops.
+                for other_p_idx, other_panel_box in enumerate(panels):
+                    if box_containment(t_box, other_panel_box) >= OVERLAP_MASK_CONTAINMENT:
+                        overlap_norm = normalize_box_to_panel(t_box, other_panel_box)
+                        if overlap_norm is not None:
+                            append_unique_norm_box(
+                                all_boxes_by_panel.setdefault(other_p_idx, []), overlap_norm
+                            )
+
                 p_idx = text_panels[t_idx] if t_idx < len(text_panels) else None
                 if p_idx is None or p_idx < 0 or p_idx >= len(panels):
                     continue
@@ -94,7 +160,7 @@ def process_manga_shards(
                 norm_box = normalize_box_to_panel(t_box, panel_box)
                 if norm_box is None:
                     continue
-                all_boxes_by_panel.setdefault(p_idx, []).append(list(norm_box))
+                append_unique_norm_box(all_boxes_by_panel.setdefault(p_idx, []), norm_box)
 
                 conf = float(dialog_confs[t_idx]) if t_idx < len(dialog_confs) else 0.0
                 raw_text = ocr_texts[t_idx] if t_idx < len(ocr_texts) else None

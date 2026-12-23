@@ -108,7 +108,7 @@ uv run cdjepa train --run-name v1_baseline_joint --init-from cd-jepa/runs/v1_bas
 uv run cdjepa eval run --checkpoint cd-jepa/runs/v1_baseline_joint/best.pt
 ```
 
-See [CD-JEPA v1 Baseline Results](./docs/v1-baseline-results.md) for the pure-MSE baseline metrics, and [CD-JEPA Anti-Averaging Regularization Ablation Study](./docs/v1-anti-averaging-ablation.md) for the controlled comparison of `none`, `sigreg`, and `infonce` predictor regularizers, full term and loss definitions, loss curves, and norm-matched SONAR decodes.
+See [CD-JEPA v1 Baseline Results](./docs/v1-baseline-results.md) for the pure-MSE baseline metrics, [CD-JEPA Anti-Averaging Regularization Ablation Study](./docs/v1-anti-averaging-ablation.md) for the controlled comparison of `none`, `sigreg`, and `infonce` predictor regularizers with full term and loss definitions, and [CD-JEPA v2 Extended InfoNCE Results](./docs/v2-extended-results.md) for the 7-epoch InfoNCE progression (`91.7%` manga / `90.0%` zero-shot CoMix homomorphic R@1; `32.4%` manga / `24.4%` CoMix visual prediction R@1).
 
 ### 3. Input Masking (On the Fly)
 

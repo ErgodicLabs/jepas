@@ -6,10 +6,12 @@ import torch
 import torch.nn as nn
 
 from cd_jepa.cli import generate_cli, handle_eval_run, handle_train
+from cd_jepa.dataset import normalize_dialogue_key
 from cd_jepa.losses import (
     effective_rank,
     homomorphic_loss,
     inbatch_infonce_loss,
+    infonce_loss_with_diagnostics,
     relational_visual_anchor_loss,
     sigreg_loss,
 )
@@ -109,3 +111,33 @@ def test_cli_parses_train_and_eval_run() -> None:
     eval_args = parser.parse_args(["eval", "run", "--checkpoint", "runs/exp1/best.pt"])
     assert eval_args.func is handle_eval_run
     assert eval_args.checkpoint == Path("runs/exp1/best.pt")
+
+    nodup_args = parser.parse_args(
+        ["train", "--pred-reg", "infonce", "--no-duplicate-aware-infonce"]
+    )
+    assert nodup_args.no_duplicate_aware_infonce is True
+
+
+def test_duplicate_aware_infonce_masks_colliding_negatives() -> None:
+    torch.manual_seed(7)
+    base = torch.randn(4, 16)
+    # Rows 0 and 1 share identical target embeddings (duplicate dialogue text).
+    targets = torch.stack([base[0], base[0], base[2], base[3]], dim=0)
+    preds = targets.clone()
+    gids = torch.tensor([10, 10, 20, 30], dtype=torch.long)
+
+    naive_loss, naive_diag = infonce_loss_with_diagnostics(preds, targets, text_group_ids=None)
+    masked_loss, masked_diag = infonce_loss_with_diagnostics(preds, targets, text_group_ids=gids)
+
+    assert naive_diag["infonce_masked_negs"] == 0.0
+    assert masked_diag["infonce_masked_negs"] == 2.0
+    assert masked_diag["infonce_pos_cos"] == pytest.approx(1.0, abs=1e-5)
+    assert masked_diag["infonce_hard_neg_cos"] < 0.99
+    assert masked_loss.item() < naive_loss.item()
+
+
+def test_normalize_dialogue_key() -> None:
+    assert normalize_dialogue_key("What?!") == "what"
+    assert normalize_dialogue_key("  WHAT...  ") == "what"
+    assert normalize_dialogue_key("Don't move!") == "don t move"
+    assert normalize_dialogue_key("!!!") == "!!!"

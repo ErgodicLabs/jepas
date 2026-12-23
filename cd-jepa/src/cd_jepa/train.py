@@ -17,7 +17,7 @@ from cd_jepa.evaluate import evaluate_split
 from cd_jepa.losses import (
     effective_rank,
     homomorphic_loss,
-    inbatch_infonce_loss,
+    infonce_loss_with_diagnostics,
     relational_visual_anchor_loss,
     sigreg_loss,
 )
@@ -43,6 +43,7 @@ class TrainConfig:
     w_pred: float = 1.0
     pred_reg: str = "none"
     w_pred_reg: float = 0.2
+    duplicate_aware_infonce: bool = True
     seed: int = 42
     log_every: int = 50
     init_from: Path | None = None
@@ -115,12 +116,26 @@ def compute_batch_losses(
     loss_vis = relational_visual_anchor_loss(e_a, siglip_ref)
     loss_pred = F.mse_loss(pred_std.float(), target_std.float())
 
+    infonce_diag = {
+        "infonce_pos_cos": 0.0,
+        "infonce_hard_neg_cos": 0.0,
+        "infonce_masked_negs": 0.0,
+    }
     if cfg.pred_reg == "none":
         loss_pred_reg = torch.zeros((), device=device)
     elif cfg.pred_reg == "sigreg":
         loss_pred_reg = sigreg_loss(pred_std)
     elif cfg.pred_reg == "infonce":
-        loss_pred_reg = inbatch_infonce_loss(pred_std, target_std)
+        text_gids = (
+            batch["text_group_id"].to(device, non_blocking=True)
+            if cfg.duplicate_aware_infonce and "text_group_id" in batch
+            else None
+        )
+        loss_pred_reg, infonce_diag = infonce_loss_with_diagnostics(
+            pred_std,
+            target_std,
+            text_group_ids=text_gids,
+        )
     else:
         raise ValueError(f"Unsupported pred_reg: {cfg.pred_reg}")
 
@@ -142,6 +157,7 @@ def compute_batch_losses(
         "pred_reg": float(loss_pred_reg.item()),
         "e_masked_std": float(e_a.detach().float().std(dim=0).mean().item()),
         "e_masked_rank": effective_rank(e_a),
+        **infonce_diag,
     }
     return total, stats
 
@@ -222,6 +238,13 @@ def run_train(cfg: TrainConfig) -> Path:
 
         epoch_t0 = time.time()
         running: dict[str, float] = {}
+        window_running: dict[str, float] = {}
+        window_batches = 0
+        max_step_pred_reg = -1.0
+        max_step_grad_norm = 0.0
+        max_step_pos_cos = 0.0
+        max_step_hard_neg_cos = 0.0
+        max_step_bubble_ids: list[int] = []
         num_batches = 0
 
         bb_state = "on" if backbone_trainable else "frozen"
@@ -233,32 +256,58 @@ def run_train(cfg: TrainConfig) -> Path:
             optimizer.zero_grad(set_to_none=True)
             loss, stats = compute_batch_losses(model, batch, cfg, device)
             loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip)
+            grad_norm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip))
+            stats["grad_norm"] = grad_norm
             optimizer.step()
             scheduler.step()
             global_step += 1
             num_batches += 1
+            window_batches += 1
 
             for k, v in stats.items():
                 running[k] = running.get(k, 0.0) + v
+                window_running[k] = window_running.get(k, 0.0) + v
+
+            if stats["pred_reg"] >= max_step_pred_reg:
+                max_step_pred_reg = stats["pred_reg"]
+                max_step_grad_norm = grad_norm
+                max_step_pos_cos = stats["infonce_pos_cos"]
+                max_step_hard_neg_cos = stats["infonce_hard_neg_cos"]
+                max_step_bubble_ids = [int(x) for x in batch["bubble_idx"].tolist()]
 
             if global_step % cfg.log_every == 0:
+                win_avg = {k: v / max(1, window_batches) for k, v in window_running.items()}
                 pbar.set_postfix(
-                    tot=f"{stats['total']:.2f}",
-                    hs=f"{stats['homo_single']:.2f}",
-                    pred=f"{stats['pred']:.2f}",
-                    sig=f"{stats['sigreg']:.2f}",
-                    rank=f"{stats['e_masked_rank']:.0f}",
+                    tot=f"{win_avg['total']:.2f}",
+                    hs=f"{win_avg['homo_single']:.2f}",
+                    pred=f"{win_avg['pred']:.2f}",
+                    preg=f"{win_avg['pred_reg']:.2f}",
+                    gn=f"{win_avg['grad_norm']:.2f}",
                 )
                 step_record = {
                     "epoch": epoch,
                     "global_step": global_step,
+                    "window_steps": window_batches,
                     "lr_head": float(optimizer.param_groups[0]["lr"]),
                     "lr_backbone": float(optimizer.param_groups[1]["lr"]),
-                    **stats,
+                    **win_avg,
+                    "last_step_pred_reg": stats["pred_reg"],
+                    "last_step_grad_norm": grad_norm,
+                    "max_step_pred_reg": max_step_pred_reg,
+                    "max_step_grad_norm": max_step_grad_norm,
+                    "max_step_pos_cos": max_step_pos_cos,
+                    "max_step_hard_neg_cos": max_step_hard_neg_cos,
+                    "max_step_bubble_ids": max_step_bubble_ids,
                 }
                 with step_log_path.open("a") as sfh:
                     sfh.write(json.dumps(step_record) + "\n")
+                window_running = {}
+                window_batches = 0
+                max_step_pred_reg = -1.0
+                max_step_grad_norm = 0.0
+                max_step_pos_cos = 0.0
+                max_step_hard_neg_cos = 0.0
+                max_step_bubble_ids = []
 
         train_avg = {k: v / max(1, num_batches) for k, v in running.items()}
         val_manga, _, _ = evaluate_split(

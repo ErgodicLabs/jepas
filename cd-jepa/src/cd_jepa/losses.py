@@ -53,18 +53,58 @@ def relational_visual_anchor_loss(
     return F.mse_loss(sim_e, sim_ref)
 
 
+def infonce_loss_with_diagnostics(
+    preds: torch.Tensor,
+    targets: torch.Tensor,
+    temperature: float = 0.07,
+    text_group_ids: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, dict[str, float]]:
+    norm_p = F.normalize(preds.float(), dim=-1)
+    norm_t = F.normalize(targets.float(), dim=-1)
+    sim = norm_p @ norm_t.T
+    batch_size = sim.shape[0]
+    eye = torch.eye(batch_size, dtype=torch.bool, device=sim.device)
+
+    if text_group_ids is not None:
+        gids = text_group_ids.to(device=sim.device)
+        # Exclude off-diagonal pairs sharing identical normalized dialogue text from negatives.
+        dup_neg = (gids.unsqueeze(0) == gids.unsqueeze(1)) & ~eye
+    else:
+        dup_neg = torch.zeros_like(eye)
+
+    logits = (sim / temperature).masked_fill(dup_neg, float("-inf"))
+    labels = torch.arange(batch_size, device=sim.device)
+    loss_p2t = F.cross_entropy(logits, labels)
+    loss_t2p = F.cross_entropy(logits.T, labels)
+    loss = 0.5 * (loss_p2t + loss_t2p)
+
+    with torch.no_grad():
+        pos_cos = float(sim.diag().mean().item())
+        neg_mask = eye | dup_neg
+        neg_sim = sim.masked_fill(neg_mask, -2.0)
+        hard_neg_cos = float(neg_sim.max(dim=1).values.mean().item())
+        masked_negs = float(dup_neg.sum().item())
+
+    return loss, {
+        "infonce_pos_cos": pos_cos,
+        "infonce_hard_neg_cos": hard_neg_cos,
+        "infonce_masked_negs": masked_negs,
+    }
+
+
 def inbatch_infonce_loss(
     preds: torch.Tensor,
     targets: torch.Tensor,
     temperature: float = 0.07,
+    text_group_ids: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    norm_p = F.normalize(preds.float(), dim=-1)
-    norm_t = F.normalize(targets.float(), dim=-1)
-    logits = (norm_p @ norm_t.T) / temperature
-    labels = torch.arange(logits.shape[0], device=logits.device)
-    loss_p2t = F.cross_entropy(logits, labels)
-    loss_t2p = F.cross_entropy(logits.T, labels)
-    return 0.5 * (loss_p2t + loss_t2p)
+    loss, _ = infonce_loss_with_diagnostics(
+        preds=preds,
+        targets=targets,
+        temperature=temperature,
+        text_group_ids=text_group_ids,
+    )
+    return loss
 
 
 def effective_rank(embeddings: torch.Tensor) -> float:

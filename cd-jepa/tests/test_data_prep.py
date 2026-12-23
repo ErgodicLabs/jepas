@@ -1,15 +1,25 @@
+from pathlib import Path
+
 import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 import torch
 from PIL import Image
 
 from cd_jepa.build_eval import evaluate_cloze_retrieval, sample_cloze_distractors
+from cd_jepa.cli import generate_cli
 from cd_jepa.masking import (
     assign_text_to_panel,
     crop_padded_box,
     mask_panel_boxes,
     normalize_box_to_panel,
     pad_normalized_box,
+)
+from cd_jepa.prepare_data import (
+    append_unique_norm_box,
+    apply_cached_comix_ocr,
+    resolve_manga_train_shards,
 )
 
 
@@ -88,3 +98,53 @@ def test_evaluate_cloze_retrieval_perfect_and_worst() -> None:
     )
     assert wrong["recall_at_1"] == 0.0
     assert wrong["mrr"] == pytest.approx(0.25)
+
+
+def test_resolve_manga_shards_unique_boxes_and_cached_ocr(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    for idx in range(4):
+        (data_dir / f"train-0000{idx}.parquet").write_bytes(b"")
+
+    resolved = resolve_manga_train_shards(tmp_path, ["auto"], eval_shard="train-00003.parquet")
+    assert resolved == ["train-00000.parquet", "train-00001.parquet", "train-00002.parquet"]
+
+    boxes: list[list[float]] = []
+    append_unique_norm_box(boxes, (0.1, 0.2, 0.3, 0.4))
+    append_unique_norm_box(boxes, (0.10001, 0.2, 0.3, 0.4))
+    append_unique_norm_box(boxes, (0.5, 0.5, 0.8, 0.8))
+    assert len(boxes) == 2
+
+    cached_path = tmp_path / "old_bubbles.parquet"
+    pq.write_table(
+        pa.Table.from_pylist(
+            [
+                {"bubble_uid": "comix_a_b00", "source": "comix", "ocr_text": "Watch out!"},
+                {"bubble_uid": "comix_b_b00", "source": "comix", "ocr_text": ""},
+            ]
+        ),
+        cached_path,
+    )
+    rows = [
+        {"bubble_uid": "manga_1_b00", "source": "manga", "ocr_text": "Hello"},
+        {"bubble_uid": "comix_a_b00", "source": "comix", "ocr_text": ""},
+        {"bubble_uid": "comix_b_b00", "source": "comix", "ocr_text": ""},
+    ]
+    restored = apply_cached_comix_ocr(rows, cached_path)
+    assert restored == 1
+    assert [r["bubble_uid"] for r in rows] == ["manga_1_b00", "comix_a_b00"]
+    assert rows[1]["ocr_text"] == "Watch out!"
+
+    parser = generate_cli()
+    args = parser.parse_args(
+        [
+            "data",
+            "prepare",
+            "--manga-train-shards",
+            "auto",
+            "--reuse-comix-ocr-from",
+            str(cached_path),
+        ]
+    )
+    assert args.manga_train_shards == ["auto"]
+    assert args.reuse_comix_ocr_from == cached_path

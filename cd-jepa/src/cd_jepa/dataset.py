@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,13 @@ from torchvision.transforms import functional as TF
 from cd_jepa.masking import mask_panel_boxes
 
 SIGLIP2_IMAGE_SIZE = 384
+
+
+def normalize_dialogue_key(text: str) -> str:
+    cleaned = re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+    if cleaned:
+        return cleaned
+    return " ".join(text.lower().split())
 
 
 def image_to_siglip_tensor(
@@ -62,6 +70,16 @@ class ComicDialogueDataset(Dataset[dict[str, Any]]):
         if not self.split_bubble_indices:
             raise ValueError(f"No bubbles found for split '{split}' in {processed_dir}")
 
+        key_to_id: dict[str, int] = {}
+        self.text_group_ids: list[int] = []
+        for row in self.bubble_rows:
+            key = normalize_dialogue_key(str(row["ocr_text"]))
+            gid = key_to_id.get(key)
+            if gid is None:
+                gid = len(key_to_id)
+                key_to_id[key] = gid
+            self.text_group_ids.append(gid)
+
     def __len__(self) -> int:
         return len(self.split_bubble_indices)
 
@@ -90,4 +108,5 @@ class ComicDialogueDataset(Dataset[dict[str, Any]]):
             "bubble_idx": b_idx,
             "panel_idx": p_idx,
             "num_bubbles": int(panel["num_bubbles"]),
+            "text_group_id": self.text_group_ids[b_idx],
         }
