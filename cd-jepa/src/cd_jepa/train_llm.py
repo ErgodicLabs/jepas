@@ -9,6 +9,7 @@ from typing import Any
 import numpy as np
 import pyarrow.parquet as pq
 import torch
+import torch.nn.functional as F
 from PIL import Image, ImageDraw
 from safetensors.torch import load_file
 from torch.utils.data import DataLoader
@@ -59,6 +60,7 @@ class LlmTrainConfig:
     lora_alpha: float = 32.0
     lora_dropout: float = 0.05
     dropout: float = 0.1
+    grad_checkpoint: bool = True
     preview_every: int = 1
     seed: int = 42
     log_every: int = 50
@@ -75,6 +77,7 @@ def resolve_llm_hidden_size(llm: Any) -> int:
 def load_frozen_llm_with_lora(
     cfg: JepaLlmConfig,
     device: torch.device,
+    grad_checkpoint: bool = False,
 ) -> tuple[Any, Any]:
     tokenizer = AutoTokenizer.from_pretrained(cfg.llm_model_id)
     if tokenizer.pad_token_id is None:
@@ -90,10 +93,42 @@ def load_frozen_llm_with_lora(
         alpha=cfg.lora_alpha,
         dropout=cfg.lora_dropout,
     )
+    if grad_checkpoint:
+        llm.config.use_cache = False
+        text_cfg = getattr(llm.config, "text_config", None)
+        if text_cfg is not None:
+            text_cfg.use_cache = False
+        llm.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+        llm.enable_input_require_grads()
     print(
-        f"Loaded {cfg.llm_model_id} (dtype={dtype}) with {replaced} LoRA layers (r={cfg.lora_rank})"
+        f"Loaded {cfg.llm_model_id} (dtype={dtype}, grad_ckpt={grad_checkpoint}) "
+        f"with {replaced} LoRA layers (r={cfg.lora_rank})"
     )
     return tokenizer, llm
+
+
+def compute_target_lm_loss(
+    llm: Any,
+    inputs_embeds: torch.Tensor,
+    attention_mask: torch.Tensor,
+    target_labels: torch.Tensor,
+) -> tuple[torch.Tensor, int]:
+    """Compute causal LM cross-entropy strictly on the trailing target dialogue tokens."""
+    tgt_len = int(target_labels.shape[1])
+    out = llm(
+        inputs_embeds=inputs_embeds,
+        attention_mask=attention_mask,
+        use_cache=False,
+        logits_to_keep=tgt_len + 1,
+    )
+    shift_logits = out.logits[:, :-1, :].contiguous()
+    loss = F.cross_entropy(
+        shift_logits.float().view(-1, shift_logits.size(-1)),
+        target_labels.view(-1),
+        ignore_index=-100,
+    )
+    valid_tokens = int((target_labels != -100).sum().item())
+    return loss, valid_tokens
 
 
 def build_lm_inputs(
@@ -138,15 +173,7 @@ def build_lm_inputs(
         [prefix_embeds.to(dtype=prompt_embeds.dtype), prompt_embeds, target_embeds], dim=1
     )
     attention_mask = torch.cat([prefix_mask, prompt_mask, target_mask], dim=1).long()
-
-    ignore_prefix = torch.full(
-        (batch_size, prefix_embeds.shape[1] + prompt_batch.shape[1]),
-        -100,
-        dtype=torch.long,
-        device=device,
-    )
-    labels = torch.cat([ignore_prefix, target_labels], dim=1)
-    return inputs_embeds, attention_mask, labels
+    return inputs_embeds, attention_mask, target_labels
 
 
 @torch.no_grad()
@@ -272,7 +299,7 @@ def evaluate_llm_mode_ppl(
                 sib_rel_order=batch["sib_rel_order"].to(device, non_blocking=True),
                 sib_valid=batch["sib_valid"].to(device, non_blocking=True),
             )
-            inputs_embeds, attention_mask, labels = build_lm_inputs(
+            inputs_embeds, attention_mask, target_labels = build_lm_inputs(
                 prefix_embeds=prefix_embeds,
                 prefix_mask=prefix_mask,
                 prompt_ids=prompt_ids,
@@ -281,9 +308,13 @@ def evaluate_llm_mode_ppl(
                 embed_tokens=embed_tokens,
                 max_target_tokens=max_target_tokens,
             )
-            out = llm(inputs_embeds=inputs_embeds, attention_mask=attention_mask, labels=labels)
-            valid_toks = int((labels != -100).sum().item())
-            total_nll += float(out.loss.float().item()) * valid_toks
+            loss_val, valid_toks = compute_target_lm_loss(
+                llm=llm,
+                inputs_embeds=inputs_embeds,
+                attention_mask=attention_mask,
+                target_labels=target_labels,
+            )
+            total_nll += float(loss_val.item()) * valid_toks
             total_tokens += valid_toks
 
     mean_nll = total_nll / max(total_tokens, 1)
@@ -509,7 +540,9 @@ def run_train_llm(cfg: LlmTrainConfig) -> Path:
         lora_alpha=cfg.lora_alpha,
         lora_dropout=cfg.lora_dropout,
     )
-    tokenizer, llm = load_frozen_llm_with_lora(init_llm_cfg, device=device)
+    tokenizer, llm = load_frozen_llm_with_lora(
+        init_llm_cfg, device=device, grad_checkpoint=cfg.grad_checkpoint
+    )
     llm_dim = resolve_llm_hidden_size(llm)
     llm_cfg = JepaLlmConfig(**{**asdict(init_llm_cfg), "llm_dim": llm_dim})
     projector = JepaPrefixProjector(llm_cfg).to(device)
@@ -637,7 +670,7 @@ def run_train_llm(cfg: LlmTrainConfig) -> Path:
                     sib_rel_order=batch["sib_rel_order"].to(device, non_blocking=True),
                     sib_valid=batch["sib_valid"].to(device, non_blocking=True),
                 )
-                inputs_embeds, attention_mask, labels = build_lm_inputs(
+                inputs_embeds, attention_mask, target_labels = build_lm_inputs(
                     prefix_embeds=prefix_embeds,
                     prefix_mask=prefix_mask,
                     prompt_ids=prompt_ids,
@@ -646,11 +679,16 @@ def run_train_llm(cfg: LlmTrainConfig) -> Path:
                     embed_tokens=embed_tokens,
                     max_target_tokens=cfg.max_target_tokens,
                 )
-                out = llm(inputs_embeds=inputs_embeds, attention_mask=attention_mask, labels=labels)
-                loss = out.loss / float(cfg.grad_accum)
+                step_loss, _ = compute_target_lm_loss(
+                    llm=llm,
+                    inputs_embeds=inputs_embeds,
+                    attention_mask=attention_mask,
+                    target_labels=target_labels,
+                )
+                loss = step_loss / float(cfg.grad_accum)
 
             loss.backward()
-            raw_loss = float(out.loss.float().item())
+            raw_loss = float(step_loss.detach().item())
             running_loss.append(raw_loss)
             win_loss.append(raw_loss)
 
