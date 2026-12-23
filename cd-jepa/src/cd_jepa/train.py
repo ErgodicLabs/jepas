@@ -210,6 +210,7 @@ def run_train(cfg: TrainConfig) -> Path:
     (cfg.output_dir / "config.json").write_text(json.dumps(config_record, indent=2) + "\n")
 
     metrics_log_path = cfg.output_dir / "metrics.jsonl"
+    step_log_path = cfg.output_dir / "step_losses.jsonl"
     best_score = -1.0
     best_path = cfg.output_dir / "best.pt"
     global_step = 0
@@ -249,6 +250,15 @@ def run_train(cfg: TrainConfig) -> Path:
                     sig=f"{stats['sigreg']:.2f}",
                     rank=f"{stats['e_masked_rank']:.0f}",
                 )
+                step_record = {
+                    "epoch": epoch,
+                    "global_step": global_step,
+                    "lr_head": float(optimizer.param_groups[0]["lr"]),
+                    "lr_backbone": float(optimizer.param_groups[1]["lr"]),
+                    **stats,
+                }
+                with step_log_path.open("a") as sfh:
+                    sfh.write(json.dumps(step_record) + "\n")
 
         train_avg = {k: v / max(1, num_batches) for k, v in running.items()}
         val_manga, _, _ = evaluate_split(

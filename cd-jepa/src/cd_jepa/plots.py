@@ -376,3 +376,524 @@ def run_eval_plots(
     print(f"Saved training curves -> {curves_path}")
     print(f"Saved final eval bars -> {bars_path}")
     return curves_path, bars_path
+
+
+def plot_ablation_comparison(
+    run_specs: list[tuple[str, Path]],
+    baselines_path: Path,
+    out_path: Path,
+) -> Path:
+    if not run_specs:
+        raise ValueError("At least one (label, eval_metrics_path) pair is required")
+
+    baselines = json.loads(baselines_path.read_text())
+    loaded = [(label, json.loads(path.read_text())) for label, path in run_specs]
+    labels = [item[0] for item in loaded]
+    x = np.arange(len(labels))
+    width = 0.34
+
+    fig, axes = plt.subplots(1, 3, figsize=(15.5, 5.2), dpi=160)
+    fig.patch.set_facecolor("#ffffff")
+
+    # Panel 1: Homomorphic 1-in-10 R@1 on manga_test and comix_test
+    ax = axes[0]
+    m_h = [
+        float(d["splits"]["manga_test"]["homomorphic_single"]["cloze_1in10"]["recall_at_1"])
+        for _, d in loaded
+    ]
+    c_h = [
+        float(d["splits"]["comix_test"]["homomorphic_single"]["cloze_1in10"]["recall_at_1"])
+        for _, d in loaded
+    ]
+    b1 = ax.bar(x - width / 2, m_h, width, label="manga_test", color="#2563eb")
+    b2 = ax.bar(x + width / 2, c_h, width, label="comix_test (zero-shot)", color="#ea580c")
+    ax.axhline(0.10, color="#6b7280", linestyle=":", linewidth=1.2, label="Centroid (~0.10)")
+    for bars in (b1, b2):
+        for bar in bars:
+            val = bar.get_height()
+            ax.annotate(
+                f"{val:.3f}",
+                (bar.get_x() + bar.get_width() / 2.0, val),
+                textcoords="offset points",
+                xytext=(0, 3),
+                ha="center",
+                fontsize=8,
+            )
+    ax.set_title("Homomorphic 1-in-10 R@1", fontweight="bold")
+    ax.set_xticks(x)
+    ax.set_xticklabels(labels, fontsize=8.5, rotation=10)
+    ax.set_ylim(0.0, 1.18)
+    ax.grid(True, axis="y", alpha=0.3)
+    ax.legend(fontsize=8.0, loc="upper center", ncol=2, frameon=True)
+
+    # Panel 2: Pure Visual JEPA Prediction 1-in-10 R@1 and R@5 on manga_test
+    ax = axes[1]
+    m_p1 = [
+        float(d["splits"]["manga_test"]["visual_pred"]["cloze_1in10"]["recall_at_1"])
+        for _, d in loaded
+    ]
+    c_p1 = [
+        float(d["splits"]["comix_test"]["visual_pred"]["cloze_1in10"]["recall_at_1"])
+        for _, d in loaded
+    ]
+    m_p5 = [
+        float(d["splits"]["manga_test"]["visual_pred"]["cloze_1in10"]["recall_at_5"])
+        for _, d in loaded
+    ]
+    w3 = 0.25
+    g1 = ax.bar(x - w3, m_p1, w3, label="manga_test R@1", color="#dc2626")
+    g2 = ax.bar(x, c_p1, w3, label="comix_test R@1", color="#f97316")
+    g3 = ax.bar(x + w3, m_p5, w3, label="manga_test R@5", color="#fb7185")
+    cent_r1 = float(baselines["splits"]["manga_test"]["centroid_1in10"]["recall_at_1"])
+    cent_r5 = float(baselines["splits"]["manga_test"]["centroid_1in10"]["recall_at_5"])
+    ax.axhline(cent_r1, color="#6b7280", linestyle=":", linewidth=1.2, label="Centroid R@1")
+    ax.axhline(cent_r5, color="#9ca3af", linestyle="--", linewidth=1.1, label="Centroid R@5")
+    for bars in (g1, g2, g3):
+        for bar in bars:
+            val = bar.get_height()
+            ax.annotate(
+                f"{val:.3f}",
+                (bar.get_x() + bar.get_width() / 2.0, val),
+                textcoords="offset points",
+                xytext=(0, 3),
+                ha="center",
+                fontsize=7.5,
+            )
+    ax.set_title("Pure Visual JEPA Prediction (1-in-10)", fontweight="bold")
+    ax.set_xticks(x)
+    ax.set_xticklabels(labels, fontsize=8.5, rotation=10)
+    ax.set_ylim(0.0, 1.12)
+    ax.grid(True, axis="y", alpha=0.3)
+    ax.legend(fontsize=7.5, loc="upper center", ncol=2, frameon=True)
+
+    # Panel 3: Effective Rank and Visual Anchor Correlation on manga_test
+    ax = axes[2]
+    ranks = [float(d["splits"]["manga_test"]["collapse"]["e_masked_eff_rank"]) for _, d in loaded]
+    corrs = [float(d["splits"]["manga_test"]["collapse"]["visual_anchor_corr"]) for _, d in loaded]
+    r_bars = ax.bar(x - width / 2, ranks, width, label="Eff. Rank (left)", color="#7c3aed")
+    ax.set_ylabel("Effective Rank", color="#5b21b6")
+    ax.set_ylim(0.0, max(ranks) * 1.35)
+    ax.set_xticks(x)
+    ax.set_xticklabels(labels, fontsize=8.5, rotation=10)
+    ax.grid(True, axis="y", alpha=0.3)
+    for bar in r_bars:
+        val = bar.get_height()
+        ax.annotate(
+            f"{val:.0f}",
+            (bar.get_x() + bar.get_width() / 2.0, val),
+            textcoords="offset points",
+            xytext=(0, 3),
+            ha="center",
+            fontsize=8,
+        )
+
+    ax2 = ax.twinx()
+    c_bars = ax2.bar(x + width / 2, corrs, width, label="Anchor Corr (right)", color="#059669")
+    ax2.set_ylabel("Visual Anchor Corr", color="#047857")
+    ax2.set_ylim(0.0, 1.15)
+    for bar in c_bars:
+        val = bar.get_height()
+        ax2.annotate(
+            f"{val:.2f}",
+            (bar.get_x() + bar.get_width() / 2.0, val),
+            textcoords="offset points",
+            xytext=(0, 3),
+            ha="center",
+            fontsize=8,
+        )
+    ax.set_title("Collapse & Visual Retention (manga_test)", fontweight="bold")
+    handles1, labels1 = ax.get_legend_handles_labels()
+    handles2, labels2 = ax2.get_legend_handles_labels()
+    ax.legend(handles1 + handles2, labels1 + labels2, fontsize=8.0, loc="upper center", ncol=2)
+
+    fig.suptitle(
+        "CD-JEPA Anti-Averaging Regularization Ablation Comparison",
+        fontsize=13.0,
+        fontweight="bold",
+        y=0.98,
+    )
+    fig.tight_layout(rect=(0.0, 0.0, 1.0, 0.94))
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_path, dpi=160)
+    plt.close(fig)
+    print(f"Saved ablation comparison -> {out_path}")
+    return out_path
+
+
+def load_jsonl_records(path: Path) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    for line in path.read_text().splitlines():
+        stripped = line.strip()
+        if stripped:
+            records.append(json.loads(stripped))
+    return records
+
+
+def plot_ablation_loss_curves(
+    warmup_metrics_path: Path,
+    arm_specs: list[tuple[str, Path, Path | None]],
+    baselines_path: Path,
+    out_path: Path,
+    base_eval_path: Path | None = None,
+    batch_size: int = 32,
+) -> Path:
+    if not arm_specs:
+        raise ValueError("At least one (label, metrics_jsonl, step_losses_jsonl) arm is required")
+
+    warmup_records = load_jsonl_records(warmup_metrics_path)
+    baselines = json.loads(baselines_path.read_text())
+    base_eval = (
+        json.loads(base_eval_path.read_text())
+        if base_eval_path is not None and base_eval_path.exists()
+        else None
+    )
+
+    palette = ["#4b5563", "#7c3aed", "#dc2626", "#2563eb", "#059669"]
+    markers = ["o", "s", "^", "D", "v"]
+
+    arms: list[dict[str, Any]] = []
+    max_epoch = len(warmup_records)
+    for idx, (label, metrics_path, step_path) in enumerate(arm_specs):
+        joint_records = load_jsonl_records(metrics_path)
+        combined = [dict(r) for r in warmup_records] + [dict(r) for r in joint_records]
+        for ep_idx, rec in enumerate(combined, start=1):
+            rec["global_epoch"] = ep_idx
+        max_epoch = max(max_epoch, len(combined))
+        step_records = (
+            load_jsonl_records(step_path) if step_path is not None and step_path.exists() else []
+        )
+        arms.append(
+            {
+                "label": label,
+                "epochs": combined,
+                "steps": step_records,
+                "color": palette[idx % len(palette)],
+                "marker": markers[idx % len(markers)],
+            }
+        )
+
+    unfreeze_x = float(len(warmup_records)) + 0.5
+    all_train_epochs = list(range(1, max_epoch + 1))
+    all_eval_epochs = ([0] if base_eval is not None else []) + all_train_epochs
+
+    fig, axes = plt.subplots(2, 3, figsize=(16.5, 9.6), dpi=160)
+    fig.patch.set_facecolor("#ffffff")
+
+    # Panel A (0, 0): Homomorphic training losses across ablation arms
+    ax = axes[0, 0]
+    for arm in arms:
+        xs = [int(r["global_epoch"]) for r in arm["epochs"]]
+        hs = [float(r["train"]["homo_single"]) for r in arm["epochs"]]
+        ha = [float(r["train"]["homo_all"]) for r in arm["epochs"]]
+        ax.plot(
+            xs,
+            hs,
+            marker=arm["marker"],
+            linewidth=2.2,
+            color=arm["color"],
+            linestyle="-",
+            label=f"{arm['label']} (single)",
+        )
+        ax.plot(
+            xs,
+            ha,
+            marker=arm["marker"],
+            linewidth=1.6,
+            color=arm["color"],
+            linestyle="--",
+            alpha=0.75,
+            label=f"{arm['label']} (all)",
+        )
+    ax.axvline(unfreeze_x, color="#6b7280", linestyle=":", linewidth=1.2)
+    ax.set_title("Homomorphic Training Losses (Single & All)", fontweight="bold")
+    ax.set_xlabel("Epoch (1 = Shared Warmup, 2-3 = Joint)")
+    ax.set_ylabel("MSE Loss (Standardized SONAR)")
+    ax.set_xticks(all_train_epochs)
+    ax.grid(True, alpha=0.3)
+    ax.legend(fontsize=7.3, ncol=2, frameon=True, loc="upper right")
+
+    # Panel B (0, 1): Visual Predictor MSE Loss across ablation arms
+    ax = axes[0, 1]
+    for arm in arms:
+        xs = [int(r["global_epoch"]) for r in arm["epochs"]]
+        pred = [float(r["train"]["pred"]) for r in arm["epochs"]]
+        ax.plot(
+            xs,
+            pred,
+            marker=arm["marker"],
+            linewidth=2.4,
+            color=arm["color"],
+            label=arm["label"],
+        )
+        ax.annotate(
+            f"{pred[-1]:.3f}",
+            (xs[-1], pred[-1]),
+            textcoords="offset points",
+            xytext=(6, 0),
+            va="center",
+            fontsize=8.0,
+            color=arm["color"],
+        )
+    ax.axvline(unfreeze_x, color="#6b7280", linestyle=":", linewidth=1.2)
+    ax.set_title("Visual Predictor MSE Loss (Lower MSE != Better)", fontweight="bold")
+    ax.set_xlabel("Epoch (1 = Shared Warmup, 2-3 = Joint)")
+    ax.set_ylabel("Predictor MSE Loss")
+    ax.set_xticks(all_train_epochs)
+    ax.set_xlim(0.85, max_epoch + 0.42)
+    ax.grid(True, alpha=0.3)
+    ax.legend(fontsize=8.2, frameon=True, loc="lower left")
+
+    # Panel C (0, 2): 50-step Regularizer & SIGReg Curves (Joint Fine-Tuning)
+    ax = axes[0, 2]
+    ax2 = ax.twinx()
+    has_left = False
+    has_right = False
+    for arm in arms:
+        steps = arm["steps"]
+        if not steps:
+            continue
+        sx = [int(s["global_step"]) for s in steps]
+        preg = [float(s["pred_reg"]) for s in steps]
+        max_preg = max(preg)
+        if max_preg > 1.0:
+            ax.plot(
+                sx,
+                preg,
+                linewidth=2.3,
+                color=arm["color"],
+                label=f"{arm['label']} pred_reg (left)",
+            )
+            has_left = True
+        elif max_preg > 0.0:
+            ax2.plot(
+                sx,
+                preg,
+                linewidth=2.1,
+                color=arm["color"],
+                linestyle="-",
+                label=f"{arm['label']} pred_reg (right)",
+            )
+            has_right = True
+    # Also plot e_masked SIGReg from the first arm that has step logs.
+    for arm in arms:
+        if arm["steps"]:
+            sx = [int(s["global_step"]) for s in arm["steps"]]
+            sig = [float(s["sigreg"]) for s in arm["steps"]]
+            ax2.plot(
+                sx,
+                sig,
+                linewidth=1.8,
+                color="#059669",
+                linestyle="--",
+                label="e_masked SIGReg (right)",
+            )
+            has_right = True
+            break
+    if has_left:
+        chance = float(np.log(batch_size))
+        ax.axhline(
+            chance,
+            color="#9ca3af",
+            linestyle=":",
+            linewidth=1.3,
+            label=f"InfoNCE chance ln({batch_size})={chance:.2f}",
+        )
+        ax.set_ylabel("InfoNCE Loss (nats)", color="#b91c1c")
+    else:
+        ax.set_ylabel("Predictor Regularizer")
+    if has_right:
+        ax2.set_ylabel("SIGReg Statistic", color="#5b21b6")
+        ax2.set_ylim(0.0, 0.32)
+    ax.set_title("50-Step Regularizer Losses (Joint Epochs 2-3)", fontweight="bold")
+    ax.set_xlabel("Joint Training Step")
+    ax.grid(True, alpha=0.3)
+    h1, l1 = ax.get_legend_handles_labels()
+    h2, l2 = ax2.get_legend_handles_labels()
+    if h1 or h2:
+        ax.legend(h1 + h2, l1 + l2, fontsize=7.6, frameon=True, loc="upper right")
+
+    cent_r1 = float(baselines["splits"]["manga_val"]["centroid_1in10"]["recall_at_1"])
+    cent_r5 = float(baselines["splits"]["manga_val"]["centroid_1in10"]["recall_at_5"])
+
+    # Panel D (1, 0): Validation Homomorphic 1-in-10 R@1
+    ax = axes[1, 0]
+    for arm in arms:
+        eval_xs: list[int] = []
+        mv_vals: list[float] = []
+        cv_vals: list[float] = []
+        if base_eval is not None:
+            eval_xs.append(0)
+            mv_vals.append(
+                float(
+                    base_eval["splits"]["manga_val"]["homomorphic_single"]["cloze_1in10"][
+                        "recall_at_1"
+                    ]
+                )
+            )
+            cv_vals.append(
+                float(
+                    base_eval["splits"]["comix_val"]["homomorphic_single"]["cloze_1in10"][
+                        "recall_at_1"
+                    ]
+                )
+            )
+        for rec in arm["epochs"]:
+            eval_xs.append(int(rec["global_epoch"]))
+            mv_vals.append(
+                float(rec["manga_val"]["homomorphic_single"]["cloze_1in10"]["recall_at_1"])
+            )
+            cv_vals.append(
+                float(rec["comix_val"]["homomorphic_single"]["cloze_1in10"]["recall_at_1"])
+            )
+        ax.plot(
+            eval_xs,
+            mv_vals,
+            marker=arm["marker"],
+            linewidth=2.2,
+            color=arm["color"],
+            label=f"{arm['label']} manga_val",
+        )
+        ax.plot(
+            eval_xs,
+            cv_vals,
+            marker=arm["marker"],
+            linewidth=1.6,
+            linestyle="--",
+            color=arm["color"],
+            alpha=0.75,
+            label=f"{arm['label']} comix_val",
+        )
+    ax.axhline(cent_r1, color="#6b7280", linestyle=":", linewidth=1.2, label="Centroid (~0.10)")
+    ax.axvline(unfreeze_x, color="#6b7280", linestyle=":", linewidth=1.2)
+    ax.set_title("Val Homomorphic 1-in-10 R@1 (Preserved)", fontweight="bold")
+    ax.set_xlabel("Epoch (0 = Untrained Base)")
+    ax.set_ylabel("Recall@1")
+    ax.set_xticks(all_eval_epochs)
+    ax.set_ylim(0.0, 1.04)
+    ax.grid(True, alpha=0.3)
+    ax.legend(fontsize=7.3, ncol=2, frameon=True, loc="lower right")
+
+    # Panel E (1, 1): Validation Visual Prediction 1-in-10 R@1
+    ax = axes[1, 1]
+    for arm in arms:
+        eval_xs = []
+        mv_vals = []
+        cv_vals = []
+        if base_eval is not None:
+            eval_xs.append(0)
+            mv_vals.append(
+                float(base_eval["splits"]["manga_val"]["visual_pred"]["cloze_1in10"]["recall_at_1"])
+            )
+            cv_vals.append(
+                float(base_eval["splits"]["comix_val"]["visual_pred"]["cloze_1in10"]["recall_at_1"])
+            )
+        for rec in arm["epochs"]:
+            eval_xs.append(int(rec["global_epoch"]))
+            mv_vals.append(float(rec["manga_val"]["visual_pred"]["cloze_1in10"]["recall_at_1"]))
+            cv_vals.append(float(rec["comix_val"]["visual_pred"]["cloze_1in10"]["recall_at_1"]))
+        ax.plot(
+            eval_xs,
+            mv_vals,
+            marker=arm["marker"],
+            linewidth=2.3,
+            color=arm["color"],
+            label=f"{arm['label']} manga_val",
+        )
+        ax.plot(
+            eval_xs,
+            cv_vals,
+            marker=arm["marker"],
+            linewidth=1.7,
+            linestyle="--",
+            color=arm["color"],
+            alpha=0.75,
+            label=f"{arm['label']} comix_val",
+        )
+        ax.annotate(
+            f"{mv_vals[-1]:.3f}",
+            (eval_xs[-1], mv_vals[-1]),
+            textcoords="offset points",
+            xytext=(6, 0),
+            va="center",
+            fontsize=8.0,
+            color=arm["color"],
+        )
+    ax.axhline(cent_r1, color="#6b7280", linestyle=":", linewidth=1.2, label="Centroid (~0.10)")
+    ax.axvline(unfreeze_x, color="#6b7280", linestyle=":", linewidth=1.2)
+    ax.set_title("Val Pure Visual Prediction 1-in-10 R@1", fontweight="bold")
+    ax.set_xlabel("Epoch (0 = Untrained Base)")
+    ax.set_ylabel("Recall@1")
+    ax.set_xticks(all_eval_epochs)
+    ax.set_xlim(min(all_eval_epochs) - 0.15, max_epoch + 0.48)
+    ax.set_ylim(0.0, 0.39)
+    ax.grid(True, alpha=0.3)
+    ax.legend(fontsize=7.3, ncol=2, frameon=True, loc="upper left")
+
+    # Panel F (1, 2): Validation Visual Prediction 1-in-10 R@5
+    ax = axes[1, 2]
+    for arm in arms:
+        eval_xs = []
+        mv_vals = []
+        cv_vals = []
+        if base_eval is not None:
+            eval_xs.append(0)
+            mv_vals.append(
+                float(base_eval["splits"]["manga_val"]["visual_pred"]["cloze_1in10"]["recall_at_5"])
+            )
+            cv_vals.append(
+                float(base_eval["splits"]["comix_val"]["visual_pred"]["cloze_1in10"]["recall_at_5"])
+            )
+        for rec in arm["epochs"]:
+            eval_xs.append(int(rec["global_epoch"]))
+            mv_vals.append(float(rec["manga_val"]["visual_pred"]["cloze_1in10"]["recall_at_5"]))
+            cv_vals.append(float(rec["comix_val"]["visual_pred"]["cloze_1in10"]["recall_at_5"]))
+        ax.plot(
+            eval_xs,
+            mv_vals,
+            marker=arm["marker"],
+            linewidth=2.3,
+            color=arm["color"],
+            label=f"{arm['label']} manga_val",
+        )
+        ax.plot(
+            eval_xs,
+            cv_vals,
+            marker=arm["marker"],
+            linewidth=1.7,
+            linestyle="--",
+            color=arm["color"],
+            alpha=0.75,
+            label=f"{arm['label']} comix_val",
+        )
+        ax.annotate(
+            f"{mv_vals[-1]:.3f}",
+            (eval_xs[-1], mv_vals[-1]),
+            textcoords="offset points",
+            xytext=(6, 0),
+            va="center",
+            fontsize=8.0,
+            color=arm["color"],
+        )
+    ax.axhline(cent_r5, color="#6b7280", linestyle=":", linewidth=1.2, label="Centroid (~0.50)")
+    ax.axvline(unfreeze_x, color="#6b7280", linestyle=":", linewidth=1.2)
+    ax.set_title("Val Pure Visual Prediction 1-in-10 R@5", fontweight="bold")
+    ax.set_xlabel("Epoch (0 = Untrained Base)")
+    ax.set_ylabel("Recall@5")
+    ax.set_xticks(all_eval_epochs)
+    ax.set_xlim(min(all_eval_epochs) - 0.15, max_epoch + 0.48)
+    ax.set_ylim(0.42, 0.92)
+    ax.grid(True, alpha=0.3)
+    ax.legend(fontsize=7.3, ncol=2, frameon=True, loc="upper left")
+
+    fig.suptitle(
+        "CD-JEPA Anti-Averaging Ablation: Training Loss Curves & Validation Retrieval Progression",
+        fontsize=13.5,
+        fontweight="bold",
+        y=0.985,
+    )
+    fig.tight_layout(rect=(0.0, 0.0, 1.0, 0.96))
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_path, dpi=160)
+    plt.close(fig)
+    print(f"Saved ablation loss curves -> {out_path}")
+    return out_path

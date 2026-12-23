@@ -87,24 +87,39 @@ def evaluate_cloze_retrieval(
     }
 
 
+def rescale_embeddings_to_norm(embeddings: torch.Tensor, target_norm: float) -> torch.Tensor:
+    norms = embeddings.float().norm(dim=-1, keepdim=True).clamp(min=1e-8)
+    return embeddings.float() * (target_norm / norms)
+
+
 def decode_sonar_vectors(
     embeddings: torch.Tensor,
     model_id: str,
     device: torch.device,
     target_lang: str = "eng_Latn",
+    target_norm: float | None = None,
+    no_repeat_ngram_size: int = 3,
+    repetition_penalty: float = 1.15,
 ) -> list[str]:
     tokenizer = NllbTokenizer.from_pretrained(model_id)
     model = M2M100ForConditionalGeneration.from_pretrained(model_id).to(device)
     model.eval()
 
+    decode_vecs = (
+        rescale_embeddings_to_norm(embeddings, target_norm)
+        if target_norm is not None
+        else embeddings.float()
+    )
     forced_bos = tokenizer.convert_tokens_to_ids(target_lang)
-    encoder_outputs = BaseModelOutput(last_hidden_state=embeddings.to(device).unsqueeze(1))
+    encoder_outputs = BaseModelOutput(last_hidden_state=decode_vecs.to(device).unsqueeze(1))
     with torch.inference_mode():
         generated = model.generate(
             encoder_outputs=encoder_outputs,
             forced_bos_token_id=forced_bos,
             max_length=96,
             num_beams=4,
+            no_repeat_ngram_size=no_repeat_ngram_size,
+            repetition_penalty=repetition_penalty,
         )
     return list(tokenizer.batch_decode(generated, skip_special_tokens=True))
 

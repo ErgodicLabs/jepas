@@ -7,7 +7,11 @@ from cd_jepa.encode_targets import SIGLIP2_MODEL_ID, SONAR_ENCODER_ID, run_encod
 from cd_jepa.evaluate import run_full_eval
 from cd_jepa.model import DEFAULT_VISION_BACKBONE
 from cd_jepa.ocr_comix import run_comix_ocr
-from cd_jepa.plots import run_eval_plots
+from cd_jepa.plots import (
+    plot_ablation_comparison,
+    plot_ablation_loss_curves,
+    run_eval_plots,
+)
 from cd_jepa.prepare_data import (
     print_summary,
     process_comix_tars,
@@ -90,6 +94,41 @@ def handle_eval_plot(args: argparse.Namespace) -> None:
         output_dir=args.output_dir,
         base_eval_path=args.base_eval,
         prefix=args.prefix,
+    )
+
+
+def handle_eval_compare(args: argparse.Namespace) -> None:
+    run_specs: list[tuple[str, Path]] = []
+    for item in args.runs:
+        if "=" not in item:
+            raise ValueError(f"Expected label=path for --runs, got {item!r}")
+        label, path_str = item.rsplit("=", 1)
+        run_specs.append((label, Path(path_str)))
+    plot_ablation_comparison(
+        run_specs=run_specs,
+        baselines_path=args.baselines,
+        out_path=args.output,
+    )
+
+
+def handle_eval_ablation_curves(args: argparse.Namespace) -> None:
+    arm_specs: list[tuple[str, Path, Path | None]] = []
+    for item in args.arms:
+        if "=" not in item:
+            raise ValueError(f"Expected label=run_dir for --arms, got {item!r}")
+        label, dir_str = item.rsplit("=", 1)
+        run_dir = Path(dir_str)
+        step_path = run_dir / "step_losses.jsonl"
+        arm_specs.append(
+            (label, run_dir / "metrics.jsonl", step_path if step_path.exists() else None)
+        )
+    plot_ablation_loss_curves(
+        warmup_metrics_path=args.warmup_metrics,
+        arm_specs=arm_specs,
+        baselines_path=args.baselines,
+        out_path=args.output,
+        base_eval_path=args.base_eval,
+        batch_size=args.batch_size,
     )
 
 
@@ -211,6 +250,53 @@ def generate_eval_cli() -> argparse.ArgumentParser:
     plot.add_argument("--output-dir", type=Path, default=PACKAGE_ROOT / "assets")
     plot.add_argument("--prefix", type=str, default="v1")
     plot.set_defaults(func=handle_eval_plot)
+
+    compare = subparsers.add_parser(
+        "compare",
+        help="Render a side-by-side comparison bar chart across multiple evaluated runs.",
+    )
+    compare.add_argument(
+        "--runs",
+        nargs="+",
+        required=True,
+        help="Run entries formatted as label=path/to/eval_metrics.json",
+    )
+    compare.add_argument(
+        "--baselines",
+        type=Path,
+        default=DEFAULT_DATA_DIR / "processed" / "eval" / "baselines.json",
+    )
+    compare.add_argument(
+        "--output",
+        type=Path,
+        default=PACKAGE_ROOT / "assets" / "ablation_comparison.png",
+    )
+    compare.set_defaults(func=handle_eval_compare)
+
+    ablation_curves = subparsers.add_parser(
+        "ablation-curves",
+        help="Render multi-arm ablation training loss curves and validation progression.",
+    )
+    ablation_curves.add_argument("--warmup-metrics", type=Path, required=True)
+    ablation_curves.add_argument(
+        "--arms",
+        nargs="+",
+        required=True,
+        help="Ablation arm entries formatted as label=path/to/run_dir",
+    )
+    ablation_curves.add_argument("--base-eval", type=Path, default=None)
+    ablation_curves.add_argument(
+        "--baselines",
+        type=Path,
+        default=DEFAULT_DATA_DIR / "processed" / "eval" / "baselines.json",
+    )
+    ablation_curves.add_argument(
+        "--output",
+        type=Path,
+        default=PACKAGE_ROOT / "assets" / "v1_ablation_loss_curves.png",
+    )
+    ablation_curves.add_argument("--batch-size", type=int, default=32)
+    ablation_curves.set_defaults(func=handle_eval_ablation_curves)
 
     return parser
 

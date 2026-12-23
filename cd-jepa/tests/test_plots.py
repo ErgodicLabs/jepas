@@ -1,8 +1,21 @@
 import json
 from pathlib import Path
 
-from cd_jepa.cli import generate_cli, handle_eval_plot
-from cd_jepa.plots import run_eval_plots
+import pytest
+import torch
+
+from cd_jepa.build_eval import rescale_embeddings_to_norm
+from cd_jepa.cli import (
+    generate_cli,
+    handle_eval_ablation_curves,
+    handle_eval_compare,
+    handle_eval_plot,
+)
+from cd_jepa.plots import (
+    plot_ablation_comparison,
+    plot_ablation_loss_curves,
+    run_eval_plots,
+)
 
 
 def make_split_metrics(h_r1_10: float, h_r1_50: float, p_r1: float, p_r5: float) -> dict:
@@ -129,3 +142,175 @@ def test_cli_parses_eval_plot() -> None:
     assert args.func is handle_eval_plot
     assert args.metrics_jsonl == [Path("a.jsonl"), Path("b.jsonl")]
     assert args.eval_metrics == Path("eval.json")
+
+
+def test_rescale_embeddings_to_norm() -> None:
+    vecs = torch.tensor([[3.0, 4.0], [0.0, 10.0]])
+    scaled = rescale_embeddings_to_norm(vecs, target_norm=0.215)
+    norms = scaled.norm(dim=-1)
+    assert norms[0].item() == pytest.approx(0.215, abs=1e-5)
+    assert norms[1].item() == pytest.approx(0.215, abs=1e-5)
+
+
+def test_plot_ablation_comparison_and_cli(tmp_path: Path) -> None:
+    baselines = tmp_path / "baselines.json"
+    baselines.write_text(
+        json.dumps(
+            {
+                "splits": {
+                    sp: {
+                        "centroid_1in10": {"recall_at_1": 0.10, "recall_at_5": 0.50},
+                        "centroid_1in50": {"recall_at_1": 0.02},
+                    }
+                    for sp in ("manga_val", "manga_test", "comix_val", "comix_test")
+                }
+            }
+        )
+    )
+    e1 = tmp_path / "e1.json"
+    e2 = tmp_path / "e2.json"
+    e1.write_text(
+        json.dumps(
+            {
+                "splits": {
+                    "manga_test": make_split_metrics(0.88, 0.74, 0.14, 0.60),
+                    "comix_test": make_split_metrics(0.83, 0.60, 0.12, 0.59),
+                }
+            }
+        )
+    )
+    e2.write_text(
+        json.dumps(
+            {
+                "splits": {
+                    "manga_test": make_split_metrics(0.90, 0.78, 0.25, 0.72),
+                    "comix_test": make_split_metrics(0.85, 0.64, 0.19, 0.66),
+                }
+            }
+        )
+    )
+    out = plot_ablation_comparison(
+        run_specs=[("none", e1), ("infonce", e2)],
+        baselines_path=baselines,
+        out_path=tmp_path / "cmp.png",
+    )
+    assert out.exists() and out.stat().st_size > 1000
+
+    parser = generate_cli()
+    args = parser.parse_args(["eval", "compare", "--runs", f"none={e1}", f"infonce={e2}"])
+    assert args.func is handle_eval_compare
+
+
+def test_plot_ablation_loss_curves_and_cli(tmp_path: Path) -> None:
+    warmup = tmp_path / "warmup.jsonl"
+    warmup.write_text(
+        json.dumps(
+            {
+                "epoch": 1,
+                "backbone_trainable": False,
+                "train": {
+                    "total": 3.5,
+                    "homo_single": 1.08,
+                    "homo_all": 3.68,
+                    "pred": 1.00,
+                    "pred_reg": 0.0,
+                    "sigreg": 0.22,
+                    "vis_anchor": 0.008,
+                },
+                "manga_val": make_split_metrics(0.40, 0.21, 0.12, 0.56),
+                "comix_val": make_split_metrics(0.14, 0.03, 0.09, 0.50),
+            }
+        )
+        + "\n"
+    )
+    arm_a = tmp_path / "arm_none"
+    arm_b = tmp_path / "arm_infonce"
+    arm_a.mkdir()
+    arm_b.mkdir()
+    (arm_a / "metrics.jsonl").write_text(
+        json.dumps(
+            {
+                "epoch": 1,
+                "backbone_trainable": True,
+                "train": {
+                    "total": 2.4,
+                    "homo_single": 0.76,
+                    "homo_all": 1.95,
+                    "pred": 0.97,
+                    "pred_reg": 0.0,
+                    "sigreg": 0.11,
+                    "vis_anchor": 0.003,
+                },
+                "manga_val": make_split_metrics(0.90, 0.78, 0.14, 0.61),
+                "comix_val": make_split_metrics(0.83, 0.57, 0.12, 0.57),
+            }
+        )
+        + "\n"
+    )
+    (arm_b / "metrics.jsonl").write_text(
+        json.dumps(
+            {
+                "epoch": 1,
+                "backbone_trainable": True,
+                "train": {
+                    "total": 3.0,
+                    "homo_single": 0.76,
+                    "homo_all": 1.98,
+                    "pred": 1.01,
+                    "pred_reg": 2.82,
+                    "sigreg": 0.12,
+                    "vis_anchor": 0.003,
+                },
+                "manga_val": make_split_metrics(0.89, 0.76, 0.32, 0.84),
+                "comix_val": make_split_metrics(0.83, 0.55, 0.27, 0.77),
+            }
+        )
+        + "\n"
+    )
+    (arm_b / "step_losses.jsonl").write_text(
+        "\n".join(
+            [
+                json.dumps({"global_step": 50, "pred_reg": 3.5, "sigreg": 0.19}),
+                json.dumps({"global_step": 100, "pred_reg": 2.9, "sigreg": 0.12}),
+            ]
+        )
+        + "\n"
+    )
+    baselines = tmp_path / "baselines.json"
+    baselines.write_text(
+        json.dumps(
+            {
+                "splits": {
+                    sp: {
+                        "centroid_1in10": {"recall_at_1": 0.10, "recall_at_5": 0.50},
+                        "centroid_1in50": {"recall_at_1": 0.02},
+                    }
+                    for sp in ("manga_val", "manga_test", "comix_val", "comix_test")
+                }
+            }
+        )
+    )
+    out = plot_ablation_loss_curves(
+        warmup_metrics_path=warmup,
+        arm_specs=[
+            ("none", arm_a / "metrics.jsonl", None),
+            ("infonce", arm_b / "metrics.jsonl", arm_b / "step_losses.jsonl"),
+        ],
+        baselines_path=baselines,
+        out_path=tmp_path / "ablation_curves.png",
+    )
+    assert out.exists() and out.stat().st_size > 1000
+
+    parser = generate_cli()
+    args = parser.parse_args(
+        [
+            "eval",
+            "ablation-curves",
+            "--warmup-metrics",
+            str(warmup),
+            "--arms",
+            f"none={arm_a}",
+            f"infonce={arm_b}",
+        ]
+    )
+    assert args.func is handle_eval_ablation_curves
