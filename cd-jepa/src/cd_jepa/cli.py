@@ -7,6 +7,7 @@ from cd_jepa.encode_targets import SIGLIP2_MODEL_ID, SONAR_ENCODER_ID, run_encod
 from cd_jepa.evaluate import run_full_eval
 from cd_jepa.model import DEFAULT_VISION_BACKBONE
 from cd_jepa.ocr_comix import run_comix_ocr
+from cd_jepa.plots import run_eval_plots
 from cd_jepa.prepare_data import (
     print_summary,
     process_comix_tars,
@@ -78,6 +79,17 @@ def handle_eval_run(args: argparse.Namespace) -> None:
         sonar_decoder_id=args.sonar_decoder_id,
         batch_size=args.batch_size,
         num_workers=args.num_workers,
+    )
+
+
+def handle_eval_plot(args: argparse.Namespace) -> None:
+    run_eval_plots(
+        metrics_jsonl_paths=args.metrics_jsonl,
+        eval_metrics_path=args.eval_metrics,
+        baselines_path=args.baselines,
+        output_dir=args.output_dir,
+        base_eval_path=args.base_eval,
+        prefix=args.prefix,
     )
 
 
@@ -183,6 +195,22 @@ def generate_eval_cli() -> argparse.ArgumentParser:
     run.add_argument("--batch-size", type=int, default=64)
     run.add_argument("--num-workers", type=int, default=4)
     run.set_defaults(func=handle_eval_run)
+
+    plot = subparsers.add_parser(
+        "plot",
+        help="Render training loss curves and multi-split evaluation bar charts.",
+    )
+    plot.add_argument("--metrics-jsonl", type=Path, nargs="+", required=True)
+    plot.add_argument("--eval-metrics", type=Path, required=True)
+    plot.add_argument(
+        "--baselines",
+        type=Path,
+        default=DEFAULT_DATA_DIR / "processed" / "eval" / "baselines.json",
+    )
+    plot.add_argument("--base-eval", type=Path, default=None)
+    plot.add_argument("--output-dir", type=Path, default=PACKAGE_ROOT / "assets")
+    plot.add_argument("--prefix", type=str, default="v1")
+    plot.set_defaults(func=handle_eval_plot)
 
     return parser
 
