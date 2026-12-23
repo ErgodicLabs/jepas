@@ -7,8 +7,8 @@ import torch.nn as nn
 from cd_jepa.page_context import MAX_PANEL_REL_OFFSET, MAX_SIB_REL_OFFSET
 from cd_jepa.page_model import encode_box_geom
 
-DEFAULT_LLM_MODEL_ID = "Qwen/Qwen2.5-3B-Instruct"
-DEFAULT_LORA_TARGETS = ("q_proj", "k_proj", "v_proj", "o_proj")
+DEFAULT_LLM_MODEL_ID = "Qwen/Qwen3.5-4B"
+DEFAULT_LORA_TARGETS = ("q_proj", "k_proj", "v_proj", "o_proj", "in_proj_qkv", "out_proj")
 DEFAULT_DIALOGUE_PROMPT = "Write the comic speech bubble dialogue:\n"
 
 
@@ -18,7 +18,7 @@ class JepaLlmConfig:
     vision_dim: int = 768
     sonar_dim: int = 1024
     bridge_dim: int = 512
-    llm_dim: int = 2048
+    llm_dim: int = 2560
     num_visual_queries: int = 16
     resampler_layers: int = 2
     resampler_heads: int = 8
