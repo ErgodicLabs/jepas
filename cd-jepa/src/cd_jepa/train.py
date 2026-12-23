@@ -45,6 +45,9 @@ class TrainConfig:
     pred_reg: str = "none"
     w_pred_reg: float = 0.2
     duplicate_aware_infonce: bool = True
+    visual_dim: int = 0
+    w_ortho_zero: float = 1.0
+    w_vis_inv: float = 1.0
     seed: int = 42
     log_every: int = 50
     init_from: Path | None = None
@@ -109,13 +112,26 @@ def compute_batch_losses(
 
         pred_std = model.predict_dialogue(patches_a, box)
 
-    loss_homo_single = homomorphic_loss(e_s, target_std, e_u)
-    loss_homo_all = homomorphic_loss(e_a, panel_sum_std, e_u)
+    v_u, t_u = model.split_panel_emb(e_u)
+    v_s, t_s = model.split_panel_emb(e_s)
+    v_a, t_a = model.split_panel_emb(e_a)
+
+    loss_homo_single = homomorphic_loss(t_s, target_std, t_u)
+    loss_homo_all = homomorphic_loss(t_a, panel_sum_std, t_u)
     loss_homo = 0.5 * (loss_homo_single + loss_homo_all)
 
-    loss_sigreg = sigreg_loss(e_a)
-    loss_vis = relational_visual_anchor_loss(e_a, siglip_ref)
+    loss_sigreg = sigreg_loss(v_a)
+    loss_vis = relational_visual_anchor_loss(v_a, siglip_ref)
     loss_pred = F.mse_loss(pred_std.float(), target_std.float())
+
+    if model.is_direct_sum():
+        loss_vis_inv = 0.5 * (
+            F.mse_loss(v_s.float(), v_u.float()) + F.mse_loss(v_a.float(), v_u.float())
+        )
+        loss_ortho_zero = F.mse_loss(t_a.float(), torch.zeros_like(t_a, dtype=torch.float32))
+    else:
+        loss_vis_inv = torch.zeros((), device=device)
+        loss_ortho_zero = torch.zeros((), device=device)
 
     infonce_diag = {
         "infonce_pos_cos": 0.0,
@@ -146,6 +162,8 @@ def compute_batch_losses(
         + cfg.w_vis * loss_vis
         + cfg.w_pred * loss_pred
         + cfg.w_pred_reg * loss_pred_reg
+        + cfg.w_vis_inv * loss_vis_inv
+        + cfg.w_ortho_zero * loss_ortho_zero
     )
 
     stats = {
@@ -156,8 +174,11 @@ def compute_batch_losses(
         "vis_anchor": float(loss_vis.item()),
         "pred": float(loss_pred.item()),
         "pred_reg": float(loss_pred_reg.item()),
-        "e_masked_std": float(e_a.detach().float().std(dim=0).mean().item()),
-        "e_masked_rank": effective_rank(e_a),
+        "vis_inv": float(loss_vis_inv.item()),
+        "ortho_zero": float(loss_ortho_zero.item()),
+        "t_masked_norm": float(t_a.detach().float().norm(dim=-1).mean().item()),
+        "e_masked_std": float(v_a.detach().float().std(dim=0).mean().item()),
+        "e_masked_rank": effective_rank(v_a),
         **infonce_diag,
     }
     return total, stats
@@ -193,6 +214,7 @@ def run_train(cfg: TrainConfig) -> Path:
     model_cfg = CDJepaConfig(
         vision_model_id=cfg.vision_model_id,
         sonar_dim=int(train_sonar.shape[1]),
+        visual_dim=cfg.visual_dim,
         sonar_scale=sonar_scale,
     )
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")

@@ -404,6 +404,9 @@ def handle_train(args: argparse.Namespace) -> None:
         pred_reg=args.pred_reg,
         w_pred_reg=args.w_pred_reg,
         duplicate_aware_infonce=not args.no_duplicate_aware_infonce,
+        visual_dim=args.visual_dim,
+        w_ortho_zero=args.w_ortho_zero,
+        w_vis_inv=args.w_vis_inv,
         seed=args.seed,
         log_every=args.log_every,
         init_from=args.init_from,
@@ -760,6 +763,24 @@ def generate_train_parser() -> argparse.ArgumentParser:
         "--no-duplicate-aware-infonce",
         action="store_true",
         help="Disable masking off-diagonal duplicate normalized dialogue texts in InfoNCE.",
+    )
+    parser.add_argument(
+        "--visual-dim",
+        type=int,
+        default=0,
+        help="Orthogonal visual subspace width d_V for direct-sum R^{d_V} (+) R^{1024} (0=shared).",
+    )
+    parser.add_argument(
+        "--w-ortho-zero",
+        type=float,
+        default=1.0,
+        help="Weight forcing masked panels to zero in SONAR subspace when --visual-dim > 0.",
+    )
+    parser.add_argument(
+        "--w-vis-inv",
+        type=float,
+        default=1.0,
+        help="Weight enforcing text-invariance in the visual subspace when --visual-dim > 0.",
     )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--log-every", type=int, default=50)

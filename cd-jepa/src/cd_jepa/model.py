@@ -13,6 +13,7 @@ DEFAULT_SONAR_SCALE = 0.005892742425203323
 class CDJepaConfig:
     vision_model_id: str = DEFAULT_VISION_BACKBONE
     sonar_dim: int = DEFAULT_SONAR_DIM
+    visual_dim: int = 0
     predictor_dim: int = 512
     predictor_layers: int = 4
     predictor_heads: int = 8
@@ -100,6 +101,16 @@ class CDJepaModel(nn.Module):
             nn.GELU(),
             nn.Linear(config.sonar_dim, config.sonar_dim),
         )
+        self.visual_proj: nn.Module | None
+        if config.visual_dim > 0:
+            self.visual_proj = nn.Sequential(
+                nn.LayerNorm(resolved_vision_dim),
+                nn.Linear(resolved_vision_dim, config.visual_dim),
+                nn.GELU(),
+                nn.Linear(config.visual_dim, config.visual_dim),
+            )
+        else:
+            self.visual_proj = None
         self.predictor = DialoguePredictor(
             vision_dim=resolved_vision_dim,
             sonar_dim=config.sonar_dim,
@@ -114,11 +125,35 @@ class CDJepaModel(nn.Module):
             torch.tensor(config.sonar_scale, dtype=torch.float32),
         )
 
+    def is_direct_sum(self) -> bool:
+        return self.config.visual_dim > 0
+
+    def split_panel_emb(self, panel_emb: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        if self.config.visual_dim > 0:
+            d_v = self.config.visual_dim
+            return panel_emb[:, :d_v], panel_emb[:, d_v:]
+        return panel_emb, panel_emb
+
+    def embed_sonar_in_panel_space(self, sonar_std: torch.Tensor) -> torch.Tensor:
+        if self.config.visual_dim > 0:
+            zeros = torch.zeros(
+                (sonar_std.shape[0], self.config.visual_dim),
+                device=sonar_std.device,
+                dtype=sonar_std.dtype,
+            )
+            return torch.cat([zeros, sonar_std], dim=-1)
+        return sonar_std
+
     def encode_panel(self, pixel_values: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         outputs = self.vision_model(pixel_values=pixel_values)
         patch_tokens: torch.Tensor = outputs.last_hidden_state
         pooled: torch.Tensor = outputs.pooler_output
-        panel_emb: torch.Tensor = self.panel_proj(pooled)
+        sonar_emb: torch.Tensor = self.panel_proj(pooled)
+        if self.visual_proj is not None:
+            vis_emb: torch.Tensor = self.visual_proj(pooled)
+            panel_emb = torch.cat([vis_emb, sonar_emb], dim=-1)
+        else:
+            panel_emb = sonar_emb
         return panel_emb, patch_tokens
 
     def predict_dialogue(
