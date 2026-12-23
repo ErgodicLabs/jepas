@@ -13,6 +13,7 @@ from cd_jepa.plots import (
     plot_ablation_comparison,
     plot_ablation_loss_curves,
     run_eval_plots,
+    run_page_eval_plots,
 )
 from cd_jepa.prepare_data import (
     apply_cached_comix_ocr,
@@ -174,6 +175,17 @@ def handle_eval_page(args: argparse.Namespace) -> None:
         sonar_decoder_id=args.sonar_decoder_id,
         batch_size=args.batch_size,
         num_workers=args.num_workers,
+    )
+
+
+def handle_eval_plot_page(args: argparse.Namespace) -> None:
+    run_page_eval_plots(
+        metrics_jsonl_path=args.metrics_jsonl,
+        eval_page_metrics_path=args.eval_metrics,
+        baselines_path=args.baselines,
+        output_dir=args.output_dir,
+        v3_eval_metrics_path=args.v3_eval_metrics,
+        prefix=args.prefix,
     )
 
 
@@ -434,6 +446,22 @@ def generate_eval_cli() -> argparse.ArgumentParser:
     eval_page.add_argument("--batch-size", type=int, default=128)
     eval_page.add_argument("--num-workers", type=int, default=8)
     eval_page.set_defaults(func=handle_eval_page)
+
+    plot_page = subparsers.add_parser(
+        "plot-page",
+        help="Render v4 page-context training curves and 4-mode evaluation bar charts.",
+    )
+    plot_page.add_argument("--metrics-jsonl", type=Path, required=True)
+    plot_page.add_argument("--eval-metrics", type=Path, required=True)
+    plot_page.add_argument("--v3-eval-metrics", type=Path, default=None)
+    plot_page.add_argument(
+        "--baselines",
+        type=Path,
+        default=DEFAULT_DATA_DIR / "processed_v3" / "eval" / "baselines.json",
+    )
+    plot_page.add_argument("--output-dir", type=Path, default=PACKAGE_ROOT / "assets")
+    plot_page.add_argument("--prefix", type=str, default="v4")
+    plot_page.set_defaults(func=handle_eval_plot_page)
 
     return parser
 
