@@ -1,3 +1,5 @@
+import json
+import math
 import random
 from collections import defaultdict
 from pathlib import Path
@@ -6,6 +8,7 @@ from typing import Any
 import pyarrow as pa
 import pyarrow.parquet as pq
 import torch
+import torch.nn.functional as F
 from PIL import Image
 from safetensors.torch import load_file, save_file
 from torch.utils.data import DataLoader, Dataset
@@ -147,6 +150,110 @@ def run_build_page_context(
     return out_dir
 
 
+def pool_patch_tokens(patches: torch.Tensor, patch_pool: int = 1) -> torch.Tensor:
+    """Spatially average-pool square ViT patch grids (e.g. 24x24 -> 12x12 for patch_pool=2)."""
+    if patch_pool == 1:
+        return patches
+    if patch_pool < 1:
+        raise ValueError(f"patch_pool must be >= 1, got {patch_pool}")
+    batch_size, num_tokens, dim = patches.shape
+    side = math.isqrt(num_tokens)
+    if side * side != num_tokens or side % patch_pool != 0:
+        raise ValueError(
+            f"Cannot pool {num_tokens} tokens with patch_pool={patch_pool} (side={side})"
+        )
+    grid = patches.transpose(1, 2).reshape(batch_size, dim, side, side)
+    pooled = F.avg_pool2d(grid, kernel_size=patch_pool, stride=patch_pool)
+    return pooled.flatten(2).transpose(1, 2).contiguous()
+
+
+class MaskedPanelEncodeDataset(Dataset[torch.Tensor]):
+    def __init__(
+        self,
+        processed_dir: Path,
+        panel_rows: list[dict[str, Any]],
+        image_size: int = SIGLIP2_IMAGE_SIZE,
+        pad_frac: float = 0.08,
+    ) -> None:
+        self.processed_dir = processed_dir
+        self.panel_rows = panel_rows
+        self.image_size = image_size
+        self.pad_frac = pad_frac
+
+    def __len__(self) -> int:
+        return len(self.panel_rows)
+
+    def __getitem__(self, idx: int) -> torch.Tensor:
+        row = self.panel_rows[idx]
+        image = Image.open(self.processed_dir / row["image_path"]).convert("RGB")
+        masked = mask_panel_boxes(image, row["all_text_boxes"], pad_frac=self.pad_frac)
+        return image_to_siglip_tensor(masked, self.image_size)
+
+
+def run_cache_panel_patches(
+    checkpoint_path: Path,
+    processed_dir: Path,
+    patch_pool: int = 2,
+    batch_size: int = 128,
+    num_workers: int = 8,
+    pad_frac: float = 0.08,
+) -> Path:
+    """Precompute and cache frozen masked-panel patch tokens in bfloat16 for fast predictor runs."""
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = load_checkpoint_model(checkpoint_path, device)
+    vision_model = model.vision_model
+    vision_model.eval()
+
+    panel_rows = pq.read_table(processed_dir / "panels.parquet").to_pylist()
+    dataset = MaskedPanelEncodeDataset(
+        processed_dir=processed_dir,
+        panel_rows=panel_rows,
+        pad_frac=pad_frac,
+    )
+    loader = DataLoader(
+        dataset,
+        batch_size=batch_size,
+        shuffle=False,
+        num_workers=num_workers,
+        pin_memory=(device.type == "cuda"),
+        persistent_workers=(num_workers > 0),
+    )
+
+    chunks: list[torch.Tensor] = []
+    use_amp = device.type == "cuda"
+    with torch.inference_mode():
+        for img_m in tqdm(loader, desc=f"Caching masked patches (pool={patch_pool})"):
+            img_m = img_m.to(device, non_blocking=True)
+            with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_amp):
+                patches = vision_model(pixel_values=img_m).last_hidden_state
+                pooled = pool_patch_tokens(patches, patch_pool=patch_pool)
+            chunks.append(pooled.to(dtype=torch.bfloat16).cpu())
+
+    all_patches = torch.cat(chunks, dim=0).contiguous()
+    out_dir = processed_dir / "page_context"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / f"panel_patches_p{patch_pool}.safetensors"
+    save_file({"patches": all_patches}, str(out_path))
+    meta_path = out_dir / f"panel_patches_p{patch_pool}_meta.json"
+    meta_path.write_text(
+        json.dumps(
+            {
+                "checkpoint": str(checkpoint_path),
+                "patch_pool": patch_pool,
+                "shape": list(all_patches.shape),
+                "dtype": "bfloat16",
+            },
+            indent=2,
+        )
+        + "\n"
+    )
+    print(
+        f"Saved cached panel patches -> {out_path} "
+        f"(shape={tuple(all_patches.shape)}, dtype={all_patches.dtype})"
+    )
+    return out_path
+
+
 def select_context_panel_specs(
     page_panel_indices: list[int],
     target_pos: int,
@@ -242,6 +349,7 @@ class PageContextDialogueDataset(Dataset[dict[str, Any]]):
         max_ctx_panels: int = MAX_CTX_PANELS,
         max_sib_bubbles: int = MAX_SIB_BUBBLES,
         seed: int = 42,
+        skip_image: bool = False,
     ) -> None:
         self.processed_dir = processed_dir
         self.split = split
@@ -252,6 +360,7 @@ class PageContextDialogueDataset(Dataset[dict[str, Any]]):
         self.max_ctx_panels = max_ctx_panels
         self.max_sib_bubbles = max_sib_bubbles
         self.seed = seed
+        self.skip_image = skip_image
 
         self.panel_rows: list[dict[str, Any]] = pq.read_table(
             processed_dir / "panels.parquet"
@@ -309,8 +418,11 @@ class PageContextDialogueDataset(Dataset[dict[str, Any]]):
         panel = self.panel_rows[p_idx]
         page_meta = self.page_index_by_panel[p_idx]
 
-        image = Image.open(self.processed_dir / panel["image_path"]).convert("RGB")
-        all_masked = mask_panel_boxes(image, panel["all_text_boxes"], pad_frac=self.pad_frac)
+        img_tensor: torch.Tensor | None = None
+        if not self.skip_image:
+            image = Image.open(self.processed_dir / panel["image_path"]).convert("RGB")
+            all_masked = mask_panel_boxes(image, panel["all_text_boxes"], pad_frac=self.pad_frac)
+            img_tensor = image_to_siglip_tensor(all_masked, self.image_size)
 
         if self.mode == "train_mixed":
             rng = random.Random()
@@ -362,8 +474,7 @@ class PageContextDialogueDataset(Dataset[dict[str, Any]]):
             sib_rel_ord[slot] = clamped_ord + MAX_SIB_REL_OFFSET
             sib_valid[slot] = True
 
-        return {
-            "img_all_masked": image_to_siglip_tensor(all_masked, self.image_size),
+        sample: dict[str, Any] = {
             "box_norm": torch.tensor(bubble["bbox_norm"], dtype=torch.float32),
             "target_sonar": self.sonar_embs[b_idx],
             "ctx_panel_embs": ctx_embs,
@@ -378,3 +489,6 @@ class PageContextDialogueDataset(Dataset[dict[str, Any]]):
             "panel_idx": p_idx,
             "text_group_id": self.text_group_ids[b_idx],
         }
+        if img_tensor is not None:
+            sample["img_all_masked"] = img_tensor
+        return sample

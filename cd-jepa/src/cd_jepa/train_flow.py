@@ -23,9 +23,28 @@ from cd_jepa.evaluate import load_checkpoint_model
 from cd_jepa.flow_model import FlowPageContextModel, FlowPredictorConfig, compute_sonar_stats
 from cd_jepa.infer import load_bubble_font
 from cd_jepa.masking import mask_panel_boxes
-from cd_jepa.page_context import EVAL_CONTEXT_MODES, PageContextDialogueDataset
+from cd_jepa.page_context import (
+    EVAL_CONTEXT_MODES,
+    PageContextDialogueDataset,
+    pool_patch_tokens,
+)
 from cd_jepa.page_model import DuplicateAwareInfoNCEQueue
 from cd_jepa.train import seed_everything
+
+
+def unwrap_state_dict(module: torch.nn.Module) -> dict[str, torch.Tensor]:
+    """Strip torch.compile _orig_mod prefixes so checkpoints load cleanly without compile."""
+    return {
+        k.replace("._orig_mod.", ".").replace("_orig_mod.", ""): v
+        for k, v in module.state_dict().items()
+    }
+
+
+def load_patch_cache_tensor(patch_cache_path: Path, device: torch.device) -> torch.Tensor:
+    """Load precomputed bfloat16 panel patch tokens directly onto target device."""
+    patches = load_file(str(patch_cache_path))["patches"]
+    target_dtype = torch.bfloat16 if device.type == "cuda" else torch.float32
+    return patches.to(device=device, dtype=target_dtype, non_blocking=True)
 
 
 @dataclass
@@ -34,6 +53,11 @@ class FlowTrainConfig:
     backbone_checkpoint: Path
     output_dir: Path
     init_context_from: Path | None = None
+    patch_cache: Path | None = None
+    patch_pool: int = 1
+    compile_model: bool = False
+    preview_every: int = 0
+    sonar_decoder_id: str = SONAR_DECODER_ID
     epochs: int = 10
     batch_size: int = 128
     num_workers: int = 8
@@ -92,13 +116,14 @@ def build_panel_other_sonar_lookup(
 
 @torch.no_grad()
 def evaluate_flow_mode(
-    vision_model: torch.nn.Module,
+    vision_model: torch.nn.Module | None,
     model: FlowPageContextModel,
     processed_dir: Path,
     split: str,
     mode: str,
     device: torch.device,
     panel_lookup: tuple[torch.Tensor, torch.Tensor, list[int], torch.Tensor],
+    panel_patches: torch.Tensor | None = None,
     batch_size: int = 128,
     num_workers: int = 8,
     num_steps: int = 20,
@@ -106,17 +131,19 @@ def evaluate_flow_mode(
     seed: int = 42,
 ) -> tuple[dict[str, Any], torch.Tensor, torch.Tensor, list[int]]:
     model.eval()
+    use_cache = panel_patches is not None
     ds = PageContextDialogueDataset(
         processed_dir=processed_dir,
         split=split,
         mode=mode,
         sonar_scale=model.config.sonar_scale,
+        skip_image=use_cache,
     )
     loader = DataLoader(
         ds,
         batch_size=batch_size,
         shuffle=False,
-        num_workers=num_workers,
+        num_workers=0 if use_cache else num_workers,
         pin_memory=(device.type == "cuda"),
     )
     cloze_rows = pq.read_table(processed_dir / "eval" / f"cloze_{split}.parquet").to_pylist()
@@ -136,7 +163,6 @@ def evaluate_flow_mode(
     flow_losses: list[float] = []
 
     for batch in tqdm(loader, desc=f"EvalFlow {split} [{mode}]", leave=False):
-        img_a = batch["img_all_masked"].to(device, non_blocking=True)
         box_norm = batch["box_norm"].to(device, non_blocking=True)
         target_sonar = batch["target_sonar"].to(device, non_blocking=True)
         ctx_panel_embs = batch["ctx_panel_embs"].to(device, non_blocking=True)
@@ -149,7 +175,15 @@ def evaluate_flow_mode(
         sib_valid = batch["sib_valid"].to(device, non_blocking=True)
 
         with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_amp):
-            patches = vision_model(pixel_values=img_a).last_hidden_state
+            if panel_patches is not None:
+                p_idxs = batch["panel_idx"].to(device, non_blocking=True)
+                patches = panel_patches[p_idxs]
+            else:
+                if vision_model is None:
+                    raise ValueError("vision_model is required when panel_patches is None")
+                img_a = batch["img_all_masked"].to(device, non_blocking=True)
+                raw_patches = vision_model(pixel_values=img_a).last_hidden_state
+                patches = pool_patch_tokens(raw_patches, patch_pool=model.config.patch_pool)
             cond, ret_std = model.encode_context(
                 patch_tokens=patches,
                 box_norm=box_norm,
@@ -270,17 +304,158 @@ def evaluate_flow_mode(
     return metrics, s1_t, s2_t, all_b_ids
 
 
+@torch.no_grad()
+def generate_epoch_flow_preview(
+    model: FlowPageContextModel,
+    vision_model: torch.nn.Module | None,
+    panel_patches: torch.Tensor | None,
+    processed_dir: Path,
+    out_png: Path,
+    epoch: int,
+    device: torch.device,
+    sonar_decoder_id: str = SONAR_DECODER_ID,
+    num_steps: int = 25,
+    guidance_scale: float = 2.0,
+) -> None:
+    """Decode the 8 held-out test spot-check panels in native SONAR space for an epoch preview."""
+    model.eval()
+    qual_spec = json.loads((processed_dir / "eval" / "qualitative_test.json").read_text())
+    qual_items = [(sp, int(b)) for sp in ("manga_test", "comix_test") for b in qual_spec[sp][:4]]
+    use_cache = panel_patches is not None
+
+    decode_slots: list[tuple[str, str]] = [
+        ("blind_single", "s1"),
+        ("blind_single", "s2"),
+        ("silent_page", "s1"),
+        ("causal_context", "s1"),
+        ("bidirectional_infill", "s1"),
+        ("bidirectional_infill", "s2"),
+    ]
+    vecs_by_key: dict[tuple[str, int, str, str], torch.Tensor] = {}
+    use_amp = device.type == "cuda"
+
+    for mode in EVAL_CONTEXT_MODES:
+        gen1 = torch.Generator(device=device).manual_seed(143)
+        gen2 = torch.Generator(device=device).manual_seed(244)
+        for sp in ("manga_test", "comix_test"):
+            ds = PageContextDialogueDataset(
+                processed_dir=processed_dir,
+                split=sp,
+                mode=mode,
+                sonar_scale=model.config.sonar_scale,
+                skip_image=use_cache,
+            )
+            bidx_to_ds = {int(b): i for i, b in enumerate(ds.split_bubble_indices)}
+            sp_bids = [b for s, b in qual_items if s == sp]
+            items = [ds[bidx_to_ds[b]] for b in sp_bids]
+            batch: dict[str, torch.Tensor] = {}
+            for k, val in items[0].items():
+                if isinstance(val, torch.Tensor):
+                    batch[k] = torch.stack([it[k] for it in items]).to(device)
+                elif isinstance(val, int):
+                    batch[k] = torch.tensor(
+                        [it[k] for it in items], dtype=torch.long, device=device
+                    )
+            with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_amp):
+                if panel_patches is not None:
+                    patches = panel_patches[batch["panel_idx"]]
+                else:
+                    if vision_model is None:
+                        raise ValueError("vision_model is required when panel_patches is None")
+                    raw_p = vision_model(pixel_values=batch["img_all_masked"]).last_hidden_state
+                    patches = pool_patch_tokens(raw_p, patch_pool=model.config.patch_pool)
+                cond, _ = model.encode_context(
+                    patch_tokens=patches,
+                    box_norm=batch["box_norm"],
+                    ctx_panel_embs=batch["ctx_panel_embs"],
+                    ctx_panel_rel_pos=batch["ctx_panel_rel_pos"],
+                    ctx_panel_state=batch["ctx_panel_state"],
+                    ctx_panel_valid=batch["ctx_panel_valid"],
+                    sib_sonar_embs=batch["sib_sonar_embs"],
+                    sib_boxes=batch["sib_boxes"],
+                    sib_rel_order=batch["sib_rel_order"],
+                    sib_valid=batch["sib_valid"],
+                )
+                s1 = (
+                    model.sample_sonar(
+                        cond, num_steps=num_steps, guidance_scale=guidance_scale, generator=gen1
+                    )
+                    .float()
+                    .cpu()
+                )
+                s2 = (
+                    model.sample_sonar(
+                        cond, num_steps=num_steps, guidance_scale=guidance_scale, generator=gen2
+                    )
+                    .float()
+                    .cpu()
+                )
+            for i, b_id in enumerate(sp_bids):
+                vecs_by_key[(sp, b_id, mode, "s1")] = s1[i]
+                vecs_by_key[(sp, b_id, mode, "s2")] = s2[i]
+
+    stacked = torch.stack(
+        [vecs_by_key[(sp, b, m, tag)] for m, tag in decode_slots for sp, b in qual_items], dim=0
+    )
+    decoded_all = decode_sonar_vectors(stacked, sonar_decoder_id, device)
+
+    panel_rows = pq.read_table(processed_dir / "panels.parquet").to_pylist()
+    bubble_rows = pq.read_table(processed_dir / "bubbles.parquet").to_pylist()
+    panel_by_uid = {str(r["panel_uid"]): r for r in panel_rows}
+
+    n_q = len(qual_items)
+    records: list[dict[str, Any]] = []
+    for idx, (sp, b_id) in enumerate(qual_items):
+        row = bubble_rows[b_id]
+        uid_label = str(row["bubble_uid"])
+        rec: dict[str, Any] = {
+            "split": sp,
+            "bubble_idx": b_id,
+            "bubble_uid": f"{uid_label} (Ep {epoch})",
+            "panel_uid": row["panel_uid"],
+            "bbox_norm": row["bbox_norm"],
+            "ocr_text": row["ocr_text"],
+        }
+        for slot_idx, (m, tag) in enumerate(decode_slots):
+            rec[f"{m}_{tag}"] = decoded_all[slot_idx * n_q + idx]
+        records.append(rec)
+
+    out_png.parent.mkdir(parents=True, exist_ok=True)
+    out_png.with_suffix(".json").write_text(json.dumps(records, indent=2) + "\n")
+    render_flow_qualitative_grid(processed_dir, records, panel_by_uid, out_png)
+    print(f"Saved epoch {epoch} flow qualitative preview -> {out_png}")
+
+
 def run_train_flow(cfg: FlowTrainConfig) -> Path:
     seed_everything(cfg.seed)
     cfg.output_dir.mkdir(parents=True, exist_ok=True)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     use_amp = device.type == "cuda"
+    if use_amp:
+        torch.set_float32_matmul_precision("high")
 
-    backbone_model = load_checkpoint_model(cfg.backbone_checkpoint, device)
-    vision_model = backbone_model.vision_model
-    vision_model.eval()
-    for p in vision_model.parameters():
-        p.requires_grad_(False)
+    panel_patches: torch.Tensor | None = None
+    vision_model: torch.nn.Module | None = None
+    if cfg.patch_cache is not None:
+        backbone_meta = torch.load(cfg.backbone_checkpoint, map_location="cpu", weights_only=False)
+        backbone_cfg = backbone_meta["model_config"]
+        sonar_scale = float(backbone_cfg["sonar_scale"])
+        sonar_dim = int(backbone_cfg["sonar_dim"])
+        panel_patches = load_patch_cache_tensor(cfg.patch_cache, device=device)
+        vision_dim = int(panel_patches.shape[-1])
+        print(
+            f"Loaded GPU-resident patch cache from {cfg.patch_cache} "
+            f"(shape={tuple(panel_patches.shape)}, dtype={panel_patches.dtype})"
+        )
+    else:
+        backbone_model = load_checkpoint_model(cfg.backbone_checkpoint, device)
+        vision_model = backbone_model.vision_model
+        vision_model.eval()
+        for p in vision_model.parameters():
+            p.requires_grad_(False)
+        sonar_scale = float(backbone_model.sonar_scale.item())
+        sonar_dim = int(backbone_model.config.sonar_dim)
+        vision_dim = int(backbone_model.vision_dim)
 
     # Compute exact per-dimension SONAR normalization statistics from manga_train only.
     bubble_rows = pq.read_table(cfg.processed_dir / "bubbles.parquet").to_pylist()
@@ -288,10 +463,9 @@ def run_train_flow(cfg: FlowTrainConfig) -> Path:
     train_indices = [idx for idx, row in enumerate(bubble_rows) if row["split"] == "manga_train"]
     sonar_mean, sonar_std = compute_sonar_stats(sonar_bank[train_indices])
 
-    sonar_scale = float(backbone_model.sonar_scale.item())
     flow_cfg = FlowPredictorConfig(
-        vision_dim=int(backbone_model.vision_dim),
-        sonar_dim=int(backbone_model.config.sonar_dim),
+        vision_dim=vision_dim,
+        sonar_dim=sonar_dim,
         predictor_dim=cfg.predictor_dim,
         predictor_layers=cfg.predictor_layers,
         predictor_heads=cfg.predictor_heads,
@@ -301,6 +475,7 @@ def run_train_flow(cfg: FlowTrainConfig) -> Path:
         flow_layers=cfg.flow_layers,
         flow_dropout=cfg.dropout,
         cfg_dropout=cfg.cfg_dropout,
+        patch_pool=cfg.patch_pool,
     )
     model = FlowPageContextModel(flow_cfg, sonar_mean=sonar_mean, sonar_std=sonar_std).to(device)
 
@@ -309,25 +484,33 @@ def run_train_flow(cfg: FlowTrainConfig) -> Path:
         model.context_predictor.load_state_dict(init_payload["predictor_state_dict"])
         print(f"Warm-started context_predictor from {cfg.init_context_from}")
 
+    if cfg.compile_model and device.type == "cuda":
+        model.context_predictor = torch.compile(model.context_predictor)  # type: ignore[assignment]
+        model.flow_net = torch.compile(model.flow_net)  # type: ignore[assignment]
+        print("Enabled torch.compile on context_predictor and flow_net")
+
     queue = DuplicateAwareInfoNCEQueue(
         sonar_dim=flow_cfg.sonar_dim,
         queue_size=cfg.queue_size,
         temperature=cfg.temperature,
     ).to(device)
 
+    use_cache = panel_patches is not None
     train_ds = PageContextDialogueDataset(
         processed_dir=cfg.processed_dir,
         split="manga_train",
         mode="train_mixed",
         sonar_scale=sonar_scale,
         seed=cfg.seed,
+        skip_image=use_cache,
     )
     train_loader = DataLoader(
         train_ds,
         batch_size=cfg.batch_size,
         shuffle=True,
-        num_workers=cfg.num_workers,
+        num_workers=min(cfg.num_workers, 4) if use_cache else cfg.num_workers,
         pin_memory=(device.type == "cuda"),
+        persistent_workers=(cfg.num_workers > 0),
         drop_last=True,
     )
 
@@ -391,7 +574,6 @@ def run_train_flow(cfg: FlowTrainConfig) -> Path:
         pbar = tqdm(train_loader, desc=f"FlowEpoch {epoch}/{cfg.epochs}")
         for batch in pbar:
             global_step += 1
-            img_a = batch["img_all_masked"].to(device, non_blocking=True)
             box_norm = batch["box_norm"].to(device, non_blocking=True)
             target_sonar = batch["target_sonar"].to(device, non_blocking=True)
             text_group_ids = batch["text_group_id"].to(device, non_blocking=True)
@@ -406,8 +588,16 @@ def run_train_flow(cfg: FlowTrainConfig) -> Path:
 
             optimizer.zero_grad(set_to_none=True)
             with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_amp):
-                with torch.no_grad():
-                    patches = vision_model(pixel_values=img_a).last_hidden_state
+                if panel_patches is not None:
+                    p_idxs = batch["panel_idx"].to(device, non_blocking=True)
+                    patches = panel_patches[p_idxs]
+                else:
+                    if vision_model is None:
+                        raise ValueError("vision_model is required when panel_patches is None")
+                    img_a = batch["img_all_masked"].to(device, non_blocking=True)
+                    with torch.no_grad():
+                        raw_p = vision_model(pixel_values=img_a).last_hidden_state
+                        patches = pool_patch_tokens(raw_p, patch_pool=cfg.patch_pool)
                 cond, ret_std = model.encode_context(
                     patch_tokens=patches,
                     box_norm=box_norm,
@@ -472,6 +662,7 @@ def run_train_flow(cfg: FlowTrainConfig) -> Path:
                     mode=mode,
                     device=device,
                     panel_lookup=panel_lookup,
+                    panel_patches=panel_patches,
                     batch_size=cfg.batch_size,
                     num_workers=cfg.num_workers,
                     num_steps=cfg.eval_steps,
@@ -519,13 +710,27 @@ def run_train_flow(cfg: FlowTrainConfig) -> Path:
             "epoch": epoch,
             "flow_config": asdict(flow_cfg),
             "backbone_checkpoint": str(cfg.backbone_checkpoint),
-            "model_state_dict": model.state_dict(),
+            "model_state_dict": unwrap_state_dict(model),
             "selection_score": score,
         }
         torch.save(ckpt_payload, last_path)
         if score > best_score:
             best_score = score
             torch.save(ckpt_payload, best_path)
+
+        if cfg.preview_every > 0 and (epoch % cfg.preview_every == 0 or epoch == cfg.epochs):
+            generate_epoch_flow_preview(
+                model=model,
+                vision_model=vision_model,
+                panel_patches=panel_patches,
+                processed_dir=cfg.processed_dir,
+                out_png=cfg.output_dir / "previews" / f"ep{epoch:02d}_qualitative.png",
+                epoch=epoch,
+                device=device,
+                sonar_decoder_id=cfg.sonar_decoder_id,
+                num_steps=max(cfg.eval_steps, 25),
+                guidance_scale=cfg.eval_cfg,
+            )
 
     return best_path
 
@@ -608,6 +813,7 @@ def run_eval_flow(
     output_dir: Path,
     splits: tuple[str, ...] = EVAL_SPLITS,
     sonar_decoder_id: str = SONAR_DECODER_ID,
+    patch_cache: Path | None = None,
     batch_size: int = 128,
     num_workers: int = 8,
     num_steps: int = 25,
@@ -623,9 +829,23 @@ def run_eval_flow(
     model.load_state_dict(payload["model_state_dict"])
     model.eval()
 
-    backbone_model = load_checkpoint_model(Path(payload["backbone_checkpoint"]), device)
-    vision_model = backbone_model.vision_model
-    vision_model.eval()
+    resolved_cache = patch_cache
+    if resolved_cache is None:
+        candidate = (
+            processed_dir / "page_context" / f"panel_patches_p{flow_cfg.patch_pool}.safetensors"
+        )
+        if candidate.exists():
+            resolved_cache = candidate
+
+    panel_patches: torch.Tensor | None = None
+    vision_model: torch.nn.Module | None = None
+    if resolved_cache is not None:
+        panel_patches = load_patch_cache_tensor(resolved_cache, device=device)
+        print(f"Using cached panel patches for eval: {resolved_cache}")
+    else:
+        backbone_model = load_checkpoint_model(Path(payload["backbone_checkpoint"]), device)
+        vision_model = backbone_model.vision_model
+        vision_model.eval()
 
     panel_lookup = build_panel_other_sonar_lookup(
         processed_dir, sonar_scale=float(flow_cfg.sonar_scale)
@@ -654,6 +874,7 @@ def run_eval_flow(
                 mode=mode,
                 device=device,
                 panel_lookup=panel_lookup,
+                panel_patches=panel_patches,
                 batch_size=batch_size,
                 num_workers=num_workers,
                 num_steps=num_steps,
@@ -685,8 +906,10 @@ def run_eval_flow(
                 qual_items.append((sp, int(b_id)))
 
     if qual_items:
-        vision_model.to("cpu")
+        if vision_model is not None:
+            vision_model.to("cpu")
         model.to("cpu")
+        panel_patches = None
         if device.type == "cuda":
             torch.cuda.empty_cache()
 

@@ -22,6 +22,7 @@ class FlowPredictorConfig:
     flow_dropout: float = 0.1
     cfg_dropout: float = 0.1
     time_embed_dim: int = 256
+    patch_pool: int = 1
 
     def to_page_config(self) -> PagePredictorConfig:
         return PagePredictorConfig(
