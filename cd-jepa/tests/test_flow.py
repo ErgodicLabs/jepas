@@ -7,6 +7,7 @@ from cd_jepa.cli import (
     generate_cli,
     handle_data_cache_patches,
     handle_eval_flow,
+    handle_eval_flow_epoch,
     handle_train_flow,
 )
 from cd_jepa.flow_model import (
@@ -159,19 +160,38 @@ def test_cli_parses_train_flow_and_eval_flow() -> None:
             "train-flow",
             "--backbone-checkpoint",
             "v3.pt",
+            "--resume-from",
+            "v5_last.pt",
             "--patch-cache",
             "patches.safetensors",
             "--patch-pool",
             "2",
             "--compile",
+            "--async-eval",
             "--preview-every",
             "2",
         ]
     )
+    assert t_fast.resume_from == Path("v5_last.pt")
     assert t_fast.patch_cache == Path("patches.safetensors")
     assert t_fast.patch_pool == 2
     assert t_fast.compile is True
+    assert t_fast.async_eval is True
     assert t_fast.preview_every == 2
+
+    ep_args = parser.parse_args(
+        [
+            "eval",
+            "flow-epoch",
+            "--checkpoint",
+            "ep01.pt",
+            "--output-dir",
+            "out_dir",
+            "--run-preview",
+        ]
+    )
+    assert ep_args.func is handle_eval_flow_epoch
+    assert ep_args.run_preview is True
 
 
 def test_pool_patch_tokens_and_unwrap_state_dict() -> None:
