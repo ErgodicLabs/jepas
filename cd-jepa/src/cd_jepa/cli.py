@@ -296,6 +296,7 @@ def handle_train_llm(args: argparse.Namespace) -> None:
         lora_alpha=args.lora_alpha,
         lora_dropout=args.lora_dropout,
         dropout=args.dropout,
+        grad_checkpoint=not args.no_grad_checkpoint,
         preview_every=args.preview_every,
         seed=args.seed,
         log_every=args.log_every,
@@ -813,7 +814,7 @@ def generate_train_llm_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Train v6 VL-JEPA projector + LoRA LLM decoder over frozen homomorphic CD-JEPA."
     )
-    parser.add_argument("--run-name", type=str, default="v6_jepa_qwen35_4b")
+    parser.add_argument("--run-name", type=str, default="v6_jepa_qwen3_4b")
     parser.add_argument("--backbone-checkpoint", type=Path, required=True)
     parser.add_argument("--patch-cache", type=Path, default=None)
     parser.add_argument("--patch-pool", type=int, default=2)
@@ -838,6 +839,7 @@ def generate_train_llm_parser() -> argparse.ArgumentParser:
     parser.add_argument("--lora-alpha", type=float, default=32.0)
     parser.add_argument("--lora-dropout", type=float, default=0.05)
     parser.add_argument("--dropout", type=float, default=0.1)
+    parser.add_argument("--no-grad-checkpoint", action="store_true")
     parser.add_argument("--preview-every", type=int, default=1)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--log-every", type=int, default=50)
