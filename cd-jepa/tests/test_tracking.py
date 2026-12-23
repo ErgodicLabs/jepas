@@ -1,0 +1,66 @@
+import json
+import threading
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.request import urlopen
+
+import pytest
+from runtrack import make_server
+
+from cd_jepa import tracking
+
+
+@dataclass
+class Config:
+    output_dir: Path
+    lr: float
+
+
+@pytest.fixture
+def server_url(tmp_path: Path) -> Iterator[str]:
+    server = make_server("127.0.0.1", 0, tmp_path / "runs.sqlite3")
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+
+
+def get(url: str) -> dict:
+    with urlopen(url) as response:
+        return json.load(response)
+
+
+def test_off_without_runtrack_url(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.delenv("RUNTRACK_URL", raising=False)
+    run = tracking.start_run(Config(tmp_path / "v9", 1e-3))
+    assert run is None
+    tracking.log_step(run, 1, {"loss": 1.0})
+    tracking.finish(run)
+
+
+def test_logs_steps_epochs_and_child_records(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, server_url: str
+) -> None:
+    monkeypatch.setenv("RUNTRACK_URL", server_url)
+    monkeypatch.delenv("RUNTRACK_RUN_ID", raising=False)
+    run = tracking.start_run(Config(tmp_path / "v9-flow", 5e-4))
+    assert run is not None
+    tracking.log_step(run, 25, {"total": 0.8, "max_step_bubble_ids": [1, 2], "nan": float("nan")})
+    many = {f"m{i:03d}": float(i) for i in range(300)}
+    tracking.log_epoch(run, 1, {"train": {"flow": 0.5}, "val": {"manga_val": many}})
+    tracking.log_epoch(tracking.current_run(), 2, {"selection_score": 0.3})
+    tracking.finish(run)
+
+    details = get(f"{server_url}/api/runs/{run.id}")
+    assert details["name"] == "v9-flow" and details["config"]["lr"] == 5e-4
+    assert "nan" not in " ".join(details["metrics"])
+    assert "step/max_step_bubble_ids" not in details["metrics"]
+    series = get(f"{server_url}/api/runs/{run.id}/series?metric=step/total")["points"]
+    assert series == [[25, 0.8]]
+    deep = get(f"{server_url}/api/runs/{run.id}/series?metric=val/manga_val/m299")["points"]
+    assert deep == [[1, 299.0]]
+    child = get(f"{server_url}/api/runs/{run.id}/series?metric=selection_score")["points"]
+    assert child == [[2, 0.3]]
+    runs = get(f"{server_url}/api/runs?project=cd-jepa")["runs"]
+    assert [r["status"] for r in runs] == ["completed"]

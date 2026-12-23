@@ -13,6 +13,7 @@ from safetensors.torch import load_file
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
+from cd_jepa import tracking
 from cd_jepa.build_eval import (
     EVAL_SPLITS,
     SONAR_DECODER_ID,
@@ -235,6 +236,7 @@ def run_train_page(cfg: PageTrainConfig) -> Path:
         "steps_per_epoch": len(train_loader),
     }
     (cfg.output_dir / "config.json").write_text(json.dumps(config_record, indent=2) + "\n")
+    run = tracking.start_run(cfg)
 
     metrics_log_path = cfg.output_dir / "metrics.jsonl"
     step_log_path = cfg.output_dir / "step_losses.jsonl"
@@ -334,6 +336,7 @@ def run_train_page(cfg: PageTrainConfig) -> Path:
                 }
                 with step_log_path.open("a") as sfh:
                     sfh.write(json.dumps(step_record) + "\n")
+                tracking.log_step(run, global_step, step_record)
                 window_running = {}
                 window_batches = 0
 
@@ -369,6 +372,7 @@ def run_train_page(cfg: PageTrainConfig) -> Path:
         }
         with metrics_log_path.open("a") as fh:
             fh.write(json.dumps(epoch_record) + "\n")
+        tracking.log_epoch(run, epoch, epoch_record)
 
         print(
             f"PageEpoch {epoch}/{cfg.epochs} ({elapsed:.0f}s) | "
@@ -388,6 +392,7 @@ def run_train_page(cfg: PageTrainConfig) -> Path:
             best_score = selection_score
             save_page_checkpoint(best_path, predictor, epoch, epoch_record, cfg)
 
+    tracking.finish(run)
     return best_path
 
 

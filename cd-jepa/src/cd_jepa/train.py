@@ -12,6 +12,7 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
+from cd_jepa import tracking
 from cd_jepa.dataset import ComicDialogueDataset
 from cd_jepa.evaluate import evaluate_split
 from cd_jepa.losses import (
@@ -224,6 +225,7 @@ def run_train(cfg: TrainConfig) -> Path:
         "steps_per_epoch": len(train_loader),
     }
     (cfg.output_dir / "config.json").write_text(json.dumps(config_record, indent=2) + "\n")
+    run = tracking.start_run(cfg)
 
     metrics_log_path = cfg.output_dir / "metrics.jsonl"
     step_log_path = cfg.output_dir / "step_losses.jsonl"
@@ -301,6 +303,7 @@ def run_train(cfg: TrainConfig) -> Path:
                 }
                 with step_log_path.open("a") as sfh:
                     sfh.write(json.dumps(step_record) + "\n")
+                tracking.log_step(run, global_step, step_record)
                 window_running = {}
                 window_batches = 0
                 max_step_pred_reg = -1.0
@@ -345,6 +348,7 @@ def run_train(cfg: TrainConfig) -> Path:
         }
         with metrics_log_path.open("a") as fh:
             fh.write(json.dumps(epoch_record) + "\n")
+        tracking.log_epoch(run, epoch, epoch_record)
 
         m_h_cos = val_manga["homomorphic_single"]["cosine"]
         m_p_cos = val_manga["visual_pred"]["cosine"]
@@ -363,4 +367,5 @@ def run_train(cfg: TrainConfig) -> Path:
             best_score = selection_score
             save_checkpoint(best_path, model, epoch, epoch_record, cfg)
 
+    tracking.finish(run)
     return best_path
