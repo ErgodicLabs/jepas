@@ -17,7 +17,23 @@ uv run cdjepa train \
   --epochs 2 --warmup-epochs 0 --batch-size 32 --pred-reg none
 
 uv run cdjepa eval run --checkpoint cd-jepa/runs/v1_baseline_joint/best.pt
+
+uv run cdjepa eval plot \
+  --metrics-jsonl cd-jepa/runs/v1_baseline/metrics.jsonl cd-jepa/runs/v1_baseline_joint/metrics.jsonl \
+  --eval-metrics cd-jepa/runs/v1_baseline_joint/eval_metrics.json \
+  --base-eval cd-jepa/runs/v0_untrained/eval_metrics.json \
+  --output-dir cd-jepa/assets --prefix v1
 ```
+
+## Training Curves and Eval Progression
+
+Epoch 0 measures the untrained base `CDJepaModel` (`SigLIP2-384` + randomly initialized projection head and predictor: `manga_val` homomorphic 1-in-10 R@1 = `0.096`, `comix_val` = `0.073`, `e_masked` effective rank = `417.2` / `155.7`, visual anchor correlation = `0.952` / `0.937`), followed by Epoch 1 (frozen `SigLIP2-384` warmup) and Epochs 2–3 (joint unfrozen fine-tuning):
+
+![CD-JEPA v1 training loss curves and validation progression](../assets/v1_training_curves.png)
+
+Final 4-split comparison across in-domain held-out manga (`manga_val`, `manga_test`) and zero-shot held-out color Western comic books (`comix_val`, `comix_test`):
+
+![CD-JEPA v1 final 4-split evaluation bar chart](../assets/v1_final_eval_bars.png)
 
 Loss weights: `w_homo = 1.0`, `w_sigreg = 0.5`, `w_vis = 2.0`, `w_pred = 1.0`, `pred_reg = none`, standardized SONAR scale `sigma_SONAR = 0.005893`, `lr_head = 3e-4`, `lr_backbone = 1e-5`, `bfloat16`.
 
