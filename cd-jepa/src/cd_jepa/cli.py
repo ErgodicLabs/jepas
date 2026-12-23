@@ -8,6 +8,7 @@ from cd_jepa.evaluate import run_full_eval
 from cd_jepa.infer import DEFAULT_BOX_SPEC, DEFAULT_TARGET_NORM, parse_box_spec, run_infer
 from cd_jepa.model import DEFAULT_VISION_BACKBONE
 from cd_jepa.ocr_comix import run_comix_ocr
+from cd_jepa.page_context import run_build_page_context
 from cd_jepa.plots import (
     plot_ablation_comparison,
     plot_ablation_loss_curves,
@@ -21,6 +22,7 @@ from cd_jepa.prepare_data import (
     write_processed_tables,
 )
 from cd_jepa.train import TrainConfig, run_train
+from cd_jepa.train_page import PageTrainConfig, run_eval_page, run_train_page
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DATA_DIR = PACKAGE_ROOT / "data"
@@ -80,6 +82,16 @@ def handle_data_encode(args: argparse.Namespace) -> None:
         siglip_model_id=args.siglip_model_id,
         sonar_batch_size=args.sonar_batch_size,
         siglip_batch_size=args.siglip_batch_size,
+        pad_frac=args.pad_frac,
+    )
+
+
+def handle_data_build_page_context(args: argparse.Namespace) -> None:
+    run_build_page_context(
+        checkpoint_path=args.checkpoint,
+        processed_dir=args.processed_dir,
+        batch_size=args.batch_size,
+        num_workers=args.num_workers,
         pad_frac=args.pad_frac,
     )
 
@@ -150,6 +162,45 @@ def handle_eval_ablation_curves(args: argparse.Namespace) -> None:
         base_eval_path=args.base_eval,
         batch_size=args.batch_size,
     )
+
+
+def handle_eval_page(args: argparse.Namespace) -> None:
+    output_dir = args.output_dir or args.checkpoint.parent
+    run_eval_page(
+        checkpoint_path=args.checkpoint,
+        processed_dir=args.processed_dir,
+        output_dir=output_dir,
+        splits=tuple(args.splits),
+        sonar_decoder_id=args.sonar_decoder_id,
+        batch_size=args.batch_size,
+        num_workers=args.num_workers,
+    )
+
+
+def handle_train_page(args: argparse.Namespace) -> None:
+    cfg = PageTrainConfig(
+        processed_dir=args.processed_dir,
+        backbone_checkpoint=args.backbone_checkpoint,
+        output_dir=args.runs_dir / args.run_name,
+        epochs=args.epochs,
+        batch_size=args.batch_size,
+        num_workers=args.num_workers,
+        lr=args.lr,
+        weight_decay=args.weight_decay,
+        grad_clip=args.grad_clip,
+        w_mse=args.w_mse,
+        w_infonce=args.w_infonce,
+        queue_size=args.queue_size,
+        temperature=args.temperature,
+        predictor_layers=args.predictor_layers,
+        predictor_heads=args.predictor_heads,
+        predictor_dim=args.predictor_dim,
+        dropout=args.dropout,
+        seed=args.seed,
+        log_every=args.log_every,
+    )
+    best_path = run_train_page(cfg)
+    print(f"Page-context training complete. Best checkpoint: {best_path}")
 
 
 def handle_train(args: argparse.Namespace) -> None:
@@ -264,6 +315,17 @@ def generate_data_cli() -> argparse.ArgumentParser:
     enc.add_argument("--pad-frac", type=float, default=0.08)
     enc.set_defaults(func=handle_data_encode)
 
+    page_ctx = subparsers.add_parser(
+        "build-page-context",
+        help="Cache masked/unmasked CD-JEPA panel embeddings and page ordering for v4.",
+    )
+    page_ctx.add_argument("--checkpoint", type=Path, required=True)
+    page_ctx.add_argument("--processed-dir", type=Path, default=DEFAULT_DATA_DIR / "processed_v3")
+    page_ctx.add_argument("--batch-size", type=int, default=64)
+    page_ctx.add_argument("--num-workers", type=int, default=8)
+    page_ctx.add_argument("--pad-frac", type=float, default=0.08)
+    page_ctx.set_defaults(func=handle_data_build_page_context)
+
     return parser
 
 
@@ -360,6 +422,19 @@ def generate_eval_cli() -> argparse.ArgumentParser:
     ablation_curves.add_argument("--batch-size", type=int, default=32)
     ablation_curves.set_defaults(func=handle_eval_ablation_curves)
 
+    eval_page = subparsers.add_parser(
+        "page",
+        help="Evaluate a v4 page-context predictor across all 4 masking modes.",
+    )
+    eval_page.add_argument("--checkpoint", type=Path, required=True)
+    eval_page.add_argument("--processed-dir", type=Path, default=DEFAULT_DATA_DIR / "processed_v3")
+    eval_page.add_argument("--output-dir", type=Path, default=None)
+    eval_page.add_argument("--splits", nargs="+", default=list(EVAL_SPLITS))
+    eval_page.add_argument("--sonar-decoder-id", type=str, default=SONAR_DECODER_ID)
+    eval_page.add_argument("--batch-size", type=int, default=128)
+    eval_page.add_argument("--num-workers", type=int, default=8)
+    eval_page.set_defaults(func=handle_eval_page)
+
     return parser
 
 
@@ -399,6 +474,34 @@ def generate_train_parser() -> argparse.ArgumentParser:
     parser.add_argument("--log-every", type=int, default=50)
     parser.add_argument("--init-from", type=Path, default=None)
     parser.set_defaults(func=handle_train)
+    return parser
+
+
+def generate_train_page_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Train v4 page-level masked CD-JEPA predictor with arbitrary panel masking."
+    )
+    parser.add_argument("--run-name", type=str, default="v4_page_context")
+    parser.add_argument("--backbone-checkpoint", type=Path, required=True)
+    parser.add_argument("--processed-dir", type=Path, default=DEFAULT_DATA_DIR / "processed_v3")
+    parser.add_argument("--runs-dir", type=Path, default=DEFAULT_RUNS_DIR)
+    parser.add_argument("--epochs", type=int, default=8)
+    parser.add_argument("--batch-size", type=int, default=128)
+    parser.add_argument("--num-workers", type=int, default=8)
+    parser.add_argument("--lr", type=float, default=3e-4)
+    parser.add_argument("--weight-decay", type=float, default=1e-2)
+    parser.add_argument("--grad-clip", type=float, default=1.0)
+    parser.add_argument("--w-mse", type=float, default=0.5)
+    parser.add_argument("--w-infonce", type=float, default=0.5)
+    parser.add_argument("--queue-size", type=int, default=4096)
+    parser.add_argument("--temperature", type=float, default=0.07)
+    parser.add_argument("--predictor-layers", type=int, default=6)
+    parser.add_argument("--predictor-heads", type=int, default=8)
+    parser.add_argument("--predictor-dim", type=int, default=512)
+    parser.add_argument("--dropout", type=float, default=0.1)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--log-every", type=int, default=50)
+    parser.set_defaults(func=handle_train_page)
     return parser
 
 
@@ -463,6 +566,14 @@ def generate_cli() -> argparse.ArgumentParser:
         parents=[train_parser],
         add_help=False,
         help=train_parser.description,
+    )
+
+    train_page_parser = generate_train_page_parser()
+    subparsers.add_parser(
+        "train-page",
+        parents=[train_page_parser],
+        add_help=False,
+        help=train_page_parser.description,
     )
 
     eval_parser = generate_eval_cli()
