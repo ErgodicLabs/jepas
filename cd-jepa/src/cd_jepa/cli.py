@@ -23,6 +23,7 @@ from cd_jepa.prepare_data import (
     write_processed_tables,
 )
 from cd_jepa.train import TrainConfig, run_train
+from cd_jepa.train_flow import FlowTrainConfig, run_eval_flow, run_train_flow
 from cd_jepa.train_page import PageTrainConfig, run_eval_page, run_train_page
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
@@ -187,6 +188,55 @@ def handle_eval_plot_page(args: argparse.Namespace) -> None:
         v3_eval_metrics_path=args.v3_eval_metrics,
         prefix=args.prefix,
     )
+
+
+def handle_eval_flow(args: argparse.Namespace) -> None:
+    output_dir = args.output_dir or args.checkpoint.parent
+    run_eval_flow(
+        checkpoint_path=args.checkpoint,
+        processed_dir=args.processed_dir,
+        output_dir=output_dir,
+        splits=tuple(args.splits),
+        sonar_decoder_id=args.sonar_decoder_id,
+        batch_size=args.batch_size,
+        num_workers=args.num_workers,
+        num_steps=args.num_steps,
+        guidance_scale=args.guidance_scale,
+        seed=args.seed,
+    )
+
+
+def handle_train_flow(args: argparse.Namespace) -> None:
+    cfg = FlowTrainConfig(
+        processed_dir=args.processed_dir,
+        backbone_checkpoint=args.backbone_checkpoint,
+        init_context_from=args.init_context_from,
+        output_dir=args.runs_dir / args.run_name,
+        epochs=args.epochs,
+        batch_size=args.batch_size,
+        num_workers=args.num_workers,
+        lr_flow=args.lr_flow,
+        lr_context=args.lr_context,
+        weight_decay=args.weight_decay,
+        grad_clip=args.grad_clip,
+        w_flow=args.w_flow,
+        w_infonce=args.w_infonce,
+        queue_size=args.queue_size,
+        temperature=args.temperature,
+        predictor_layers=args.predictor_layers,
+        predictor_heads=args.predictor_heads,
+        predictor_dim=args.predictor_dim,
+        flow_dim=args.flow_dim,
+        flow_layers=args.flow_layers,
+        dropout=args.dropout,
+        cfg_dropout=args.cfg_dropout,
+        eval_steps=args.eval_steps,
+        eval_cfg=args.eval_cfg,
+        seed=args.seed,
+        log_every=args.log_every,
+    )
+    best_path = run_train_flow(cfg)
+    print(f"Flow-matching training complete. Best checkpoint: {best_path}")
 
 
 def handle_train_page(args: argparse.Namespace) -> None:
@@ -463,6 +513,22 @@ def generate_eval_cli() -> argparse.ArgumentParser:
     plot_page.add_argument("--prefix", type=str, default="v4")
     plot_page.set_defaults(func=handle_eval_plot_page)
 
+    eval_flow = subparsers.add_parser(
+        "flow",
+        help="Evaluate a v5 flow-matching page-context model across all 4 masking modes.",
+    )
+    eval_flow.add_argument("--checkpoint", type=Path, required=True)
+    eval_flow.add_argument("--processed-dir", type=Path, default=DEFAULT_DATA_DIR / "processed_v3")
+    eval_flow.add_argument("--output-dir", type=Path, default=None)
+    eval_flow.add_argument("--splits", nargs="+", default=list(EVAL_SPLITS))
+    eval_flow.add_argument("--sonar-decoder-id", type=str, default=SONAR_DECODER_ID)
+    eval_flow.add_argument("--batch-size", type=int, default=128)
+    eval_flow.add_argument("--num-workers", type=int, default=8)
+    eval_flow.add_argument("--num-steps", type=int, default=25)
+    eval_flow.add_argument("--guidance-scale", type=float, default=2.0)
+    eval_flow.add_argument("--seed", type=int, default=42)
+    eval_flow.set_defaults(func=handle_eval_flow)
+
     return parser
 
 
@@ -530,6 +596,41 @@ def generate_train_page_parser() -> argparse.ArgumentParser:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--log-every", type=int, default=50)
     parser.set_defaults(func=handle_train_page)
+    return parser
+
+
+def generate_train_flow_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Train v5 conditional flow-matching head in SONAR space over page context."
+    )
+    parser.add_argument("--run-name", type=str, default="v5_flow_page")
+    parser.add_argument("--backbone-checkpoint", type=Path, required=True)
+    parser.add_argument("--init-context-from", type=Path, default=None)
+    parser.add_argument("--processed-dir", type=Path, default=DEFAULT_DATA_DIR / "processed_v3")
+    parser.add_argument("--runs-dir", type=Path, default=DEFAULT_RUNS_DIR)
+    parser.add_argument("--epochs", type=int, default=10)
+    parser.add_argument("--batch-size", type=int, default=128)
+    parser.add_argument("--num-workers", type=int, default=8)
+    parser.add_argument("--lr-flow", type=float, default=3e-4)
+    parser.add_argument("--lr-context", type=float, default=1e-4)
+    parser.add_argument("--weight-decay", type=float, default=1e-2)
+    parser.add_argument("--grad-clip", type=float, default=1.0)
+    parser.add_argument("--w-flow", type=float, default=1.0)
+    parser.add_argument("--w-infonce", type=float, default=0.15)
+    parser.add_argument("--queue-size", type=int, default=4096)
+    parser.add_argument("--temperature", type=float, default=0.07)
+    parser.add_argument("--predictor-layers", type=int, default=6)
+    parser.add_argument("--predictor-heads", type=int, default=8)
+    parser.add_argument("--predictor-dim", type=int, default=512)
+    parser.add_argument("--flow-dim", type=int, default=768)
+    parser.add_argument("--flow-layers", type=int, default=8)
+    parser.add_argument("--dropout", type=float, default=0.1)
+    parser.add_argument("--cfg-dropout", type=float, default=0.1)
+    parser.add_argument("--eval-steps", type=int, default=20)
+    parser.add_argument("--eval-cfg", type=float, default=2.0)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--log-every", type=int, default=50)
+    parser.set_defaults(func=handle_train_flow)
     return parser
 
 
@@ -602,6 +703,14 @@ def generate_cli() -> argparse.ArgumentParser:
         parents=[train_page_parser],
         add_help=False,
         help=train_page_parser.description,
+    )
+
+    train_flow_parser = generate_train_flow_parser()
+    subparsers.add_parser(
+        "train-flow",
+        parents=[train_flow_parser],
+        add_help=False,
+        help=train_flow_parser.description,
     )
 
     eval_parser = generate_eval_cli()
