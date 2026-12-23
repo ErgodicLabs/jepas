@@ -10,11 +10,13 @@ from cd_jepa.cli import (
     handle_eval_ablation_curves,
     handle_eval_compare,
     handle_eval_plot,
+    handle_eval_plot_flow,
     handle_eval_plot_page,
 )
 from cd_jepa.plots import (
     plot_ablation_comparison,
     plot_ablation_loss_curves,
+    plot_flow_training_curves,
     run_eval_plots,
     run_page_eval_plots,
 )
@@ -436,3 +438,43 @@ def test_run_page_eval_plots_and_cli(tmp_path: Path) -> None:
         ]
     )
     assert args.func is handle_eval_plot_page
+
+
+def test_plot_flow_training_curves_and_cli(tmp_path: Path) -> None:
+    modes = ("blind_single", "silent_page", "causal_context", "bidirectional_infill")
+    metrics_jsonl = tmp_path / "flow_metrics.jsonl"
+    rows = []
+    for ep in (1, 2):
+        rows.append(
+            {
+                "epoch": ep,
+                "train": {"flow": 1.65 - 0.15 * ep, "infonce": 5.2 - 0.3 * ep},
+                "val": {
+                    sp: {
+                        m: {
+                            "sample_cosine": 0.30 + 0.01 * ep,
+                            "sample_norm_ratio": 1.08 - 0.02 * ep,
+                            "homo_roundtrip_cos": 0.70 + 0.005 * ep,
+                            "sample_cloze_1in10": {"recall_at_1": 0.25 + 0.02 * ep},
+                            "sample_cloze_1in10_l2": {"recall_at_1": 0.21 + 0.01 * ep},
+                        }
+                        for m in modes
+                    }
+                    for sp in ("manga_val", "comix_val")
+                },
+            }
+        )
+    metrics_jsonl.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    out = plot_flow_training_curves(
+        metrics_jsonl_path=metrics_jsonl,
+        out_path=tmp_path / "flow_curves.png",
+        cfg_sweep=[
+            {"cfg": 1.0, "r1_cos": 0.22, "r1_l2": 0.19, "norm_r": 0.995},
+            {"cfg": 6.0, "r1_cos": 0.42, "r1_l2": 0.33, "norm_r": 1.373},
+        ],
+    )
+    assert out.exists() and out.stat().st_size > 1000
+
+    parser = generate_cli()
+    args = parser.parse_args(["eval", "plot-flow", "--metrics-jsonl", str(metrics_jsonl)])
+    assert args.func is handle_eval_plot_flow

@@ -13,6 +13,7 @@ from cd_jepa.page_context import run_build_page_context, run_cache_panel_patches
 from cd_jepa.plots import (
     plot_ablation_comparison,
     plot_ablation_loss_curves,
+    plot_flow_training_curves,
     run_eval_plots,
     run_page_eval_plots,
 )
@@ -204,6 +205,16 @@ def handle_eval_plot_page(args: argparse.Namespace) -> None:
         output_dir=args.output_dir,
         v3_eval_metrics_path=args.v3_eval_metrics,
         prefix=args.prefix,
+    )
+
+
+def handle_eval_plot_flow(args: argparse.Namespace) -> None:
+    cfg_sweep = json.loads(args.cfg_sweep_json.read_text()) if args.cfg_sweep_json else None
+    plot_flow_training_curves(
+        metrics_jsonl_path=args.metrics_jsonl,
+        out_path=args.output,
+        cfg_sweep=cfg_sweep,
+        title_prefix=args.prefix,
     )
 
 
@@ -567,6 +578,20 @@ def generate_eval_cli() -> argparse.ArgumentParser:
     plot_page.add_argument("--output-dir", type=Path, default=PACKAGE_ROOT / "assets")
     plot_page.add_argument("--prefix", type=str, default="v4")
     plot_page.set_defaults(func=handle_eval_plot_page)
+
+    plot_flow = subparsers.add_parser(
+        "plot-flow",
+        help="Render v5 flow-matching training curves and optional CFG trade-off diagnostics.",
+    )
+    plot_flow.add_argument("--metrics-jsonl", type=Path, required=True)
+    plot_flow.add_argument("--cfg-sweep-json", type=Path, default=None)
+    plot_flow.add_argument(
+        "--output",
+        type=Path,
+        default=PACKAGE_ROOT / "assets" / "v5_flow_training_curves.png",
+    )
+    plot_flow.add_argument("--prefix", type=str, default="v5")
+    plot_flow.set_defaults(func=handle_eval_plot_flow)
 
     eval_flow = subparsers.add_parser(
         "flow",

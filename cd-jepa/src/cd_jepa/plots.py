@@ -1216,3 +1216,192 @@ def run_page_eval_plots(
         title_prefix=prefix,
     )
     return curves_path, bars_path
+
+
+def plot_flow_training_curves(
+    metrics_jsonl_path: Path,
+    out_path: Path,
+    cfg_sweep: list[dict[str, float]] | None = None,
+    title_prefix: str = "v5",
+) -> Path:
+    records = load_jsonl_records(metrics_jsonl_path)
+    if not records:
+        raise ValueError(f"No epoch records found in {metrics_jsonl_path}")
+
+    epochs = [int(r["epoch"]) for r in records]
+    fig, axes = plt.subplots(2, 2, figsize=(14.5, 9.4), dpi=160)
+    fig.patch.set_facecolor("#ffffff")
+
+    # Panel A (0, 0): Flow-matching velocity MSE and auxiliary InfoNCE
+    ax = axes[0, 0]
+    l_fm = ax.plot(
+        epochs,
+        [float(r["train"]["flow"]) for r in records],
+        marker="o",
+        linewidth=2.3,
+        color="#2563eb",
+        label="Flow MSE (left)",
+    )
+    ax.axhline(1.65, color="#9ca3af", linestyle=":", linewidth=1.3, label="Uncond. Gauss (~1.65)")
+    ax.set_title("Rectified Flow Velocity Loss & Auxiliary InfoNCE", fontweight="bold")
+    ax.set_xlabel("Epoch")
+    ax.set_ylabel("Flow MSE", color="#1d4ed8")
+    ax.set_xticks(epochs[::2] if len(epochs) > 10 else epochs)
+    ax.grid(True, alpha=0.3)
+
+    ax2 = ax.twinx()
+    l_nce = ax2.plot(
+        epochs,
+        [float(r["train"]["infonce"]) for r in records],
+        marker="^",
+        linewidth=1.9,
+        linestyle="--",
+        color="#dc2626",
+        label="Aux InfoNCE (right)",
+    )
+    ax2.set_ylabel("InfoNCE Loss", color="#b91c1c")
+    lines = l_fm + l_nce
+    ax.legend(lines, [str(ln.get_label()) for ln in lines], fontsize=8.0, loc="upper right")
+
+    # Panel B (0, 1): manga_val single-sample Cloze R@1 (Cosine & Strict L2)
+    ax = axes[0, 1]
+    for mode_key, label, color, marker in PAGE_MODE_STYLE:
+        vals = [
+            float(r["val"]["manga_val"][mode_key]["sample_cloze_1in10"]["recall_at_1"])
+            for r in records
+        ]
+        ax.plot(
+            epochs,
+            vals,
+            marker=marker,
+            linewidth=2.0,
+            color=color,
+            label=f"{label.split(' (')[0]} (Cos)",
+        )
+    l2_vals = [
+        float(r["val"]["manga_val"]["bidirectional_infill"]["sample_cloze_1in10_l2"]["recall_at_1"])
+        for r in records
+    ]
+    ax.plot(
+        epochs,
+        l2_vals,
+        marker="x",
+        linewidth=2.0,
+        linestyle="--",
+        color="#111827",
+        label="Bidir Strict L2",
+    )
+    ax.axhline(
+        0.234, color="#6b7280", linestyle=":", linewidth=1.2, label="v4 Bidir Strict L2 (0.234)"
+    )
+    ax.set_title("manga_val Single-Sample Flow Cloze 1-in-10 R@1 (cfg=2.0)", fontweight="bold")
+    ax.set_xlabel("Epoch")
+    ax.set_ylabel("Recall@1")
+    ax.set_xticks(epochs[::2] if len(epochs) > 10 else epochs)
+    ax.set_ylim(0.15, 0.36)
+    ax.grid(True, alpha=0.3)
+    ax.legend(fontsize=7.6, frameon=True, loc="lower right", ncol=2)
+
+    # Panel C (1, 0): SONAR manifold fidelity (norm ratio, sample cosine, homomorphic round-trip)
+    ax = axes[1, 0]
+    norm_r = [
+        float(r["val"]["manga_val"]["bidirectional_infill"]["sample_norm_ratio"]) for r in records
+    ]
+    cos_v = [float(r["val"]["manga_val"]["bidirectional_infill"]["sample_cosine"]) for r in records]
+    hrt_v = [
+        float(r["val"]["manga_val"]["bidirectional_infill"]["homo_roundtrip_cos"]) for r in records
+    ]
+    l_n = ax.plot(
+        epochs, norm_r, marker="o", linewidth=2.2, color="#7c3aed", label="Norm Ratio (left)"
+    )
+    ax.axhline(
+        1.0, color="#7c3aed", linestyle=":", linewidth=1.2, alpha=0.7, label="Target Norm (1.00)"
+    )
+    ax.set_ylabel("Sample / True SONAR Norm", color="#5b21b6")
+    ax.set_ylim(0.95, 1.15)
+    ax.set_xlabel("Epoch")
+    ax.set_xticks(epochs[::2] if len(epochs) > 10 else epochs)
+    ax.grid(True, alpha=0.3)
+
+    ax3 = ax.twinx()
+    l_c = ax3.plot(
+        epochs, cos_v, marker="s", linewidth=2.0, color="#059669", label="Sample Cos to GT (right)"
+    )
+    l_h = ax3.plot(
+        epochs,
+        hrt_v,
+        marker="D",
+        linewidth=2.0,
+        color="#ea580c",
+        label="Homo Round-Trip Cos (right)",
+    )
+    ax3.set_ylabel("Cosine Similarity", color="#047857")
+    ax3.set_ylim(0.2, 0.85)
+    ax.set_title("Native SONAR Manifold & Homomorphic Round-Trip Diagnostics", fontweight="bold")
+    all_l = l_n + l_c + l_h
+    ax.legend(all_l, [str(ln.get_label()) for ln in all_l], fontsize=7.8, loc="center right")
+
+    # Panel D (1, 1): CFG scale trade-off (Cloze R@1 vs. Norm Ratio)
+    ax = axes[1, 1]
+    if cfg_sweep:
+        gs = [float(item["cfg"]) for item in cfg_sweep]
+        r1s = [float(item["r1_cos"]) for item in cfg_sweep]
+        l2s = [float(item["r1_l2"]) for item in cfg_sweep]
+        nrs = [float(item["norm_r"]) for item in cfg_sweep]
+        l_r1 = ax.plot(
+            gs, r1s, marker="o", linewidth=2.3, color="#dc2626", label="1-in-10 R@1 Cos (left)"
+        )
+        l_l2 = ax.plot(
+            gs, l2s, marker="s", linewidth=2.3, color="#2563eb", label="1-in-10 R@1 L2 (left)"
+        )
+        ax.axhline(
+            0.225, color="#6b7280", linestyle=":", linewidth=1.2, label="v4 Strict L2 (0.225)"
+        )
+        ax.set_ylabel("manga_test Cloze R@1")
+        ax.set_ylim(0.15, 0.48)
+        ax4 = ax.twinx()
+        l_nr = ax4.plot(
+            gs,
+            nrs,
+            marker="^",
+            linewidth=2.0,
+            linestyle="--",
+            color="#7c3aed",
+            label="Norm Ratio (right)",
+        )
+        ax4.axhline(1.0, color="#7c3aed", linestyle=":", linewidth=1.1, alpha=0.6)
+        ax4.set_ylabel("Sample / True SONAR Norm", color="#5b21b6")
+        ax4.set_ylim(0.90, 1.48)
+        ax.set_title("CFG Sweep on manga_test: Sharpness vs. Norm Inflation", fontweight="bold")
+        ax.set_xlabel("Classifier-Free Guidance Scale (CFG)")
+        ax.grid(True, alpha=0.3)
+        c_lines = l_r1 + l_l2 + l_nr
+        ax.legend(c_lines, [str(ln.get_label()) for ln in c_lines], fontsize=7.8, loc="upper left")
+    else:
+        for mode_key, label, color, marker in PAGE_MODE_STYLE:
+            vals = [
+                float(r["val"]["comix_val"][mode_key]["sample_cloze_1in10"]["recall_at_1"])
+                for r in records
+            ]
+            ax.plot(
+                epochs, vals, marker=marker, linewidth=2.0, color=color, label=label.split(" (")[0]
+            )
+        ax.set_title("comix_val (Zero-Shot) Single-Sample Cloze 1-in-10 R@1", fontweight="bold")
+        ax.set_xlabel("Epoch")
+        ax.set_ylabel("Recall@1")
+        ax.set_xticks(epochs[::2] if len(epochs) > 10 else epochs)
+        ax.grid(True, alpha=0.3)
+        ax.legend(fontsize=7.8, frameon=True, loc="lower right")
+
+    fig.suptitle(
+        f"CD-JEPA {title_prefix} Conditional Flow-Matching: Training Curves & CFG Trade-Off",
+        fontsize=13.4,
+        fontweight="bold",
+        y=0.985,
+    )
+    fig.tight_layout(rect=(0.0, 0.0, 1.0, 0.96))
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_path, dpi=160)
+    plt.close(fig)
+    print(f"Saved flow training curves -> {out_path}")
+    return out_path
