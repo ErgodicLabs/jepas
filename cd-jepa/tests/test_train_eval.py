@@ -202,8 +202,18 @@ def test_direct_sum_orthogonal_subspaces_and_loss(tmp_path: Path) -> None:
 
     parser = generate_cli()
     args = parser.parse_args(
-        ["train", "--visual-dim", "768", "--w-ortho-zero", "1.5", "--w-vis-inv", "0.8"]
+        [
+            "train",
+            "--visual-dim",
+            "768",
+            "--w-ortho-zero",
+            "1.5",
+            "--w-vis-inv",
+            "0.8",
+            "--compile",
+        ]
     )
     assert args.visual_dim == 768
     assert args.w_ortho_zero == 1.5
     assert args.w_vis_inv == 0.8
+    assert args.compile is True

@@ -94,10 +94,15 @@ def evaluate_split(
             img_a = batch["img_all_masked"].to(device, non_blocking=True)
             box = batch["box_norm"].to(device, non_blocking=True)
 
+            bsz = img_u.shape[0]
             with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_amp):
-                e_u, _ = model.encode_panel(img_u)
-                e_s, _ = model.encode_panel(img_s)
-                e_a, patches_a = model.encode_panel(img_a)
+                stacked_embs, stacked_patches = model.encode_panel(
+                    torch.cat([img_u, img_s, img_a], dim=0)
+                )
+                e_u = stacked_embs[:bsz]
+                e_s = stacked_embs[bsz : 2 * bsz]
+                e_a = stacked_embs[2 * bsz :]
+                patches_a = stacked_patches[2 * bsz :]
                 pred_std = model.predict_dialogue(patches_a, box)
 
             v_u, t_u = model.split_panel_emb(e_u)
