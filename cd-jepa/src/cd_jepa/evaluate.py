@@ -75,6 +75,11 @@ def evaluate_split(
     delta_all_list: list[torch.Tensor] = []
     pred_list: list[torch.Tensor] = []
     e_masked_list: list[torch.Tensor] = []
+    v_unmasked_list: list[torch.Tensor] = []
+    v_single_list: list[torch.Tensor] = []
+    t_unmasked_list: list[torch.Tensor] = []
+    t_masked_list: list[torch.Tensor] = []
+    num_bubbles_list: list[torch.Tensor] = []
     target_list: list[torch.Tensor] = []
     panel_sum_list: list[torch.Tensor] = []
     siglip_ref_list: list[torch.Tensor] = []
@@ -95,14 +100,24 @@ def evaluate_split(
                 e_a, patches_a = model.encode_panel(img_a)
                 pred_std = model.predict_dialogue(patches_a, box)
 
-            delta_single = model.to_sonar_space(e_u.float() - e_s.float()).cpu()
-            delta_all = model.to_sonar_space(e_u.float() - e_a.float()).cpu()
+            v_u, t_u = model.split_panel_emb(e_u)
+            v_s, t_s = model.split_panel_emb(e_s)
+            v_a, t_a = model.split_panel_emb(e_a)
+
+            delta_single = model.to_sonar_space(t_u.float() - t_s.float()).cpu()
+            delta_all = model.to_sonar_space(t_u.float() - t_a.float()).cpu()
             pred_sonar = model.to_sonar_space(pred_std.float()).cpu()
 
             delta_single_list.append(delta_single)
             delta_all_list.append(delta_all)
             pred_list.append(pred_sonar)
-            e_masked_list.append(e_a.float().cpu())
+            e_masked_list.append(v_a.float().cpu())
+            if model.is_direct_sum():
+                v_unmasked_list.append(v_u.float().cpu())
+                v_single_list.append(v_s.float().cpu())
+                t_unmasked_list.append(model.to_sonar_space(t_u.float()).cpu())
+                t_masked_list.append(model.to_sonar_space(t_a.float()).cpu())
+                num_bubbles_list.append(batch["num_bubbles"].long())
             target_list.append(batch["target_sonar"].float())
             panel_sum_list.append(batch["panel_sonar_sum"].float())
             siglip_ref_list.append(batch["siglip_ref"].float())
@@ -180,6 +195,66 @@ def evaluate_split(
         "delta_single": delta_single_all,
         "visual_pred": pred_all,
     }
+    if model.is_direct_sum():
+        v_unmasked_all = torch.cat(v_unmasked_list, dim=0)
+        v_single_all = torch.cat(v_single_list, dim=0)
+        t_unmasked_all = torch.cat(t_unmasked_list, dim=0)
+        t_masked_all = torch.cat(t_masked_list, dim=0)
+        num_bubbles_all = torch.cat(num_bubbles_list, dim=0)
+
+        t_masked_ratio = float(
+            (t_masked_all.norm(dim=-1).mean() / targets.norm(dim=-1).mean().clamp(min=1e-8)).item()
+        )
+        mf_all_cos = float(F.cosine_similarity(t_unmasked_all, panel_sums, dim=-1).mean().item())
+        mf_all_rel_l2 = float(
+            ((t_unmasked_all - panel_sums).norm(dim=-1) / panel_sums.norm(dim=-1).clamp(min=1e-8))
+            .mean()
+            .item()
+        )
+        v_inv_single = float(
+            F.cosine_similarity(v_unmasked_all, v_single_all, dim=-1).mean().item()
+        )
+        v_inv_all = float(F.cosine_similarity(v_unmasked_all, e_masked_all, dim=-1).mean().item())
+        v_u_anchor = pairwise_cosine_correlation(v_unmasked_all, siglip_refs)
+
+        ortho_metrics: dict[str, Any] = {
+            "t_masked_norm_ratio": t_masked_ratio,
+            "mask_free_all_cosine": mf_all_cos,
+            "mask_free_all_rel_l2": mf_all_rel_l2,
+            "v_invariance_single_cos": v_inv_single,
+            "v_invariance_all_cos": v_inv_all,
+            "v_unmasked_anchor_corr": v_u_anchor,
+        }
+        single_indices = [i for i, nb in enumerate(num_bubbles_all.tolist()) if nb == 1]
+        if single_indices:
+            mf_s_vecs = t_unmasked_all[single_indices]
+            mf_s_tgts = targets[single_indices]
+            mf_s_bids = [bubble_ids[i] for i in single_indices]
+            mf_s_d10 = [dist_10[i] for i in single_indices]
+            mf_s_d50 = [dist_50[i] for i in single_indices]
+            ortho_metrics["mask_free_single_bubble"] = {
+                "count": len(single_indices),
+                "cosine": float(F.cosine_similarity(mf_s_vecs, mf_s_tgts, dim=-1).mean().item()),
+                "rel_l2": float(
+                    ((mf_s_vecs - mf_s_tgts).norm(dim=-1) / mf_s_tgts.norm(dim=-1).clamp(min=1e-8))
+                    .mean()
+                    .item()
+                ),
+                "cloze_1in10": evaluate_cloze_retrieval(
+                    mf_s_vecs, sonar_bank, mf_s_bids, mf_s_d10, metric="cosine"
+                ),
+                "cloze_1in50": evaluate_cloze_retrieval(
+                    mf_s_vecs, sonar_bank, mf_s_bids, mf_s_d50, metric="cosine"
+                ),
+                "cloze_1in10_l2": evaluate_cloze_retrieval(
+                    mf_s_vecs, sonar_bank, mf_s_bids, mf_s_d10, metric="l2"
+                ),
+                "cloze_1in50_l2": evaluate_cloze_retrieval(
+                    mf_s_vecs, sonar_bank, mf_s_bids, mf_s_d50, metric="l2"
+                ),
+            }
+        metrics["orthogonal_disentanglement"] = ortho_metrics
+        vectors["mask_free_all"] = t_unmasked_all
     return metrics, vectors, bubble_ids
 
 
@@ -238,11 +313,17 @@ def render_eval_qualitative_grid(
             f"(homo_cos={rec['homo_cos']:.2f}, pred_cos={rec['pred_cos']:.2f})",
             f"GT: {rec['ocr_text'][:78]}",
             f"HOMO DEC: {rec['homo_decoded'][:72]}",
-            f"PRED DEC: {rec['pred_decoded'][:72]}",
-            f"PRED NN1: {rec['pred_top3'][0][:72]}",
-            f"PRED NN2: {rec['pred_top3'][1][:72]}",
         ]
-        draw.multiline_text((tx, y + 6), "\n".join(lines), fill=(230, 230, 235), spacing=6)
+        if "mask_free_decoded" in rec:
+            lines.append(f"NO-MASK ({rec['mask_free_cos']:.2f}): {rec['mask_free_decoded'][:64]}")
+        lines.extend(
+            [
+                f"PRED DEC: {rec['pred_decoded'][:72]}",
+                f"PRED NN1: {rec['pred_top3'][0][:72]}",
+                f"PRED NN2: {rec['pred_top3'][1][:72]}",
+            ]
+        )
+        draw.multiline_text((tx, y + 6), "\n".join(lines), fill=(230, 230, 235), spacing=5)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     canvas.save(out_path)
@@ -301,6 +382,17 @@ def run_full_eval(
             f"R@1(50)={vp['cloze_1in50']['recall_at_1']:.3f} | "
             f"eff_rank={col['e_masked_eff_rank']:.1f} vis_corr={col['visual_anchor_corr']:.3f}"
         )
+        if "orthogonal_disentanglement" in split_metrics:
+            od = split_metrics["orthogonal_disentanglement"]
+            mfs = od.get("mask_free_single_bubble", {})
+            mfs_r1 = mfs.get("cloze_1in10", {}).get("recall_at_1", 0.0)
+            print(
+                f"             ORTHO t_mask_ratio={od['t_masked_norm_ratio']:.3f} "
+                f"mask_free_all_cos={od['mask_free_all_cosine']:.3f} "
+                f"mask_free_1bub_R@1(10)={mfs_r1:.3f} "
+                f"v_inv_all={od['v_invariance_all_cos']:.3f} "
+                f"v_unmask_corr={od['v_unmasked_anchor_corr']:.3f}"
+            )
 
     (output_dir / "eval_metrics.json").write_text(json.dumps(all_metrics, indent=2) + "\n")
 
@@ -324,6 +416,18 @@ def run_full_eval(
         )
         gt_vecs = torch.stack([sonar_bank[b_id] for _, b_id in qual_items])
 
+        has_mask_free = all("mask_free_all" in vectors_by_split[sp] for sp, _ in qual_items)
+        mf_vecs = (
+            torch.stack(
+                [
+                    vectors_by_split[sp]["mask_free_all"][pos_by_split[sp][b_id]]
+                    for sp, b_id in qual_items
+                ]
+            )
+            if has_mask_free
+            else None
+        )
+
         # Free vision model from GPU before loading SONAR decoder for qualitative inspection.
         model.to("cpu")
         if device.type == "cuda":
@@ -333,12 +437,16 @@ def run_full_eval(
         mean_sonar_norm = float(sonar_bank.float().norm(dim=-1).mean().item())
         homo_vecs_decode = rescale_embeddings_to_norm(homo_vecs, mean_sonar_norm)
         pred_vecs_decode = rescale_embeddings_to_norm(pred_vecs, mean_sonar_norm)
-        all_decode_in = torch.cat([gt_vecs, homo_vecs_decode, pred_vecs_decode], dim=0)
+        decode_chunks = [gt_vecs, homo_vecs_decode, pred_vecs_decode]
+        if mf_vecs is not None:
+            decode_chunks.append(rescale_embeddings_to_norm(mf_vecs, mean_sonar_norm))
+        all_decode_in = torch.cat(decode_chunks, dim=0)
         all_decoded = decode_sonar_vectors(all_decode_in, sonar_decoder_id, device=device)
         n_q = len(qual_items)
         gt_decoded = all_decoded[:n_q]
         homo_decoded = all_decoded[n_q : 2 * n_q]
-        pred_decoded = all_decoded[2 * n_q :]
+        pred_decoded = all_decoded[2 * n_q : 3 * n_q]
+        mf_decoded = all_decoded[3 * n_q :] if mf_vecs is not None else None
 
         split_bank_cache: dict[str, tuple[torch.Tensor, list[str]]] = {}
         for sp in ("manga_test", "comix_test"):
@@ -373,6 +481,11 @@ def run_full_eval(
                 "homo_top3": top_k_retrieved_texts(homo_vecs[idx], bank_vecs, bank_texts, k=3),
                 "pred_top3": top_k_retrieved_texts(pred_vecs[idx], bank_vecs, bank_texts, k=3),
             }
+            if mf_vecs is not None and mf_decoded is not None:
+                rec["mask_free_decoded"] = mf_decoded[idx]
+                rec["mask_free_cos"] = float(
+                    F.cosine_similarity(mf_vecs[idx : idx + 1], gt_vecs[idx : idx + 1]).item()
+                )
             qual_records.append(rec)
             print(
                 f"  [{sp}] GT: {rec['ocr_text']!r}\n"
