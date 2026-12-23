@@ -8,7 +8,7 @@ from cd_jepa.evaluate import run_full_eval
 from cd_jepa.infer import DEFAULT_BOX_SPEC, DEFAULT_TARGET_NORM, parse_box_spec, run_infer
 from cd_jepa.model import DEFAULT_VISION_BACKBONE
 from cd_jepa.ocr_comix import run_comix_ocr
-from cd_jepa.page_context import run_build_page_context
+from cd_jepa.page_context import run_build_page_context, run_cache_panel_patches
 from cd_jepa.plots import (
     plot_ablation_comparison,
     plot_ablation_loss_curves,
@@ -92,6 +92,17 @@ def handle_data_build_page_context(args: argparse.Namespace) -> None:
     run_build_page_context(
         checkpoint_path=args.checkpoint,
         processed_dir=args.processed_dir,
+        batch_size=args.batch_size,
+        num_workers=args.num_workers,
+        pad_frac=args.pad_frac,
+    )
+
+
+def handle_data_cache_patches(args: argparse.Namespace) -> None:
+    run_cache_panel_patches(
+        checkpoint_path=args.checkpoint,
+        processed_dir=args.processed_dir,
+        patch_pool=args.patch_pool,
         batch_size=args.batch_size,
         num_workers=args.num_workers,
         pad_frac=args.pad_frac,
@@ -198,6 +209,7 @@ def handle_eval_flow(args: argparse.Namespace) -> None:
         output_dir=output_dir,
         splits=tuple(args.splits),
         sonar_decoder_id=args.sonar_decoder_id,
+        patch_cache=args.patch_cache,
         batch_size=args.batch_size,
         num_workers=args.num_workers,
         num_steps=args.num_steps,
@@ -211,6 +223,11 @@ def handle_train_flow(args: argparse.Namespace) -> None:
         processed_dir=args.processed_dir,
         backbone_checkpoint=args.backbone_checkpoint,
         init_context_from=args.init_context_from,
+        patch_cache=args.patch_cache,
+        patch_pool=args.patch_pool,
+        compile_model=args.compile,
+        preview_every=args.preview_every,
+        sonar_decoder_id=args.sonar_decoder_id,
         output_dir=args.runs_dir / args.run_name,
         epochs=args.epochs,
         batch_size=args.batch_size,
@@ -388,6 +405,18 @@ def generate_data_cli() -> argparse.ArgumentParser:
     page_ctx.add_argument("--pad-frac", type=float, default=0.08)
     page_ctx.set_defaults(func=handle_data_build_page_context)
 
+    cache_p = subparsers.add_parser(
+        "cache-patches",
+        help="Precompute frozen masked-panel patch tokens in bfloat16 for fast predictor training.",
+    )
+    cache_p.add_argument("--checkpoint", type=Path, required=True)
+    cache_p.add_argument("--processed-dir", type=Path, default=DEFAULT_DATA_DIR / "processed_v3")
+    cache_p.add_argument("--patch-pool", type=int, default=2)
+    cache_p.add_argument("--batch-size", type=int, default=128)
+    cache_p.add_argument("--num-workers", type=int, default=8)
+    cache_p.add_argument("--pad-frac", type=float, default=0.08)
+    cache_p.set_defaults(func=handle_data_cache_patches)
+
     return parser
 
 
@@ -522,6 +551,7 @@ def generate_eval_cli() -> argparse.ArgumentParser:
     eval_flow.add_argument("--output-dir", type=Path, default=None)
     eval_flow.add_argument("--splits", nargs="+", default=list(EVAL_SPLITS))
     eval_flow.add_argument("--sonar-decoder-id", type=str, default=SONAR_DECODER_ID)
+    eval_flow.add_argument("--patch-cache", type=Path, default=None)
     eval_flow.add_argument("--batch-size", type=int, default=128)
     eval_flow.add_argument("--num-workers", type=int, default=8)
     eval_flow.add_argument("--num-steps", type=int, default=25)
@@ -606,6 +636,11 @@ def generate_train_flow_parser() -> argparse.ArgumentParser:
     parser.add_argument("--run-name", type=str, default="v5_flow_page")
     parser.add_argument("--backbone-checkpoint", type=Path, required=True)
     parser.add_argument("--init-context-from", type=Path, default=None)
+    parser.add_argument("--patch-cache", type=Path, default=None)
+    parser.add_argument("--patch-pool", type=int, default=1)
+    parser.add_argument("--compile", action="store_true")
+    parser.add_argument("--preview-every", type=int, default=0)
+    parser.add_argument("--sonar-decoder-id", type=str, default=SONAR_DECODER_ID)
     parser.add_argument("--processed-dir", type=Path, default=DEFAULT_DATA_DIR / "processed_v3")
     parser.add_argument("--runs-dir", type=Path, default=DEFAULT_RUNS_DIR)
     parser.add_argument("--epochs", type=int, default=10)

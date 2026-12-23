@@ -3,14 +3,20 @@ from pathlib import Path
 import pytest
 import torch
 
-from cd_jepa.cli import generate_cli, handle_eval_flow, handle_train_flow
+from cd_jepa.cli import (
+    generate_cli,
+    handle_data_cache_patches,
+    handle_eval_flow,
+    handle_train_flow,
+)
 from cd_jepa.flow_model import (
     FlowPageContextModel,
     FlowPredictorConfig,
     compute_sonar_stats,
     sample_logit_normal_timesteps,
 )
-from cd_jepa.page_context import MAX_PANEL_REL_OFFSET, MAX_SIB_REL_OFFSET
+from cd_jepa.page_context import MAX_PANEL_REL_OFFSET, MAX_SIB_REL_OFFSET, pool_patch_tokens
+from cd_jepa.train_flow import unwrap_state_dict
 
 
 def test_compute_sonar_stats_and_roundtrip() -> None:
@@ -141,3 +147,40 @@ def test_cli_parses_train_flow_and_eval_flow() -> None:
     assert e_args.checkpoint == Path("v5.pt")
     assert e_args.num_steps == 25
     assert e_args.guidance_scale == pytest.approx(2.0)
+
+    c_args = parser.parse_args(
+        ["data", "cache-patches", "--checkpoint", "v3.pt", "--patch-pool", "2"]
+    )
+    assert c_args.func is handle_data_cache_patches
+    assert c_args.patch_pool == 2
+
+    t_fast = parser.parse_args(
+        [
+            "train-flow",
+            "--backbone-checkpoint",
+            "v3.pt",
+            "--patch-cache",
+            "patches.safetensors",
+            "--patch-pool",
+            "2",
+            "--compile",
+            "--preview-every",
+            "2",
+        ]
+    )
+    assert t_fast.patch_cache == Path("patches.safetensors")
+    assert t_fast.patch_pool == 2
+    assert t_fast.compile is True
+    assert t_fast.preview_every == 2
+
+
+def test_pool_patch_tokens_and_unwrap_state_dict() -> None:
+    patches = torch.arange(2 * 16 * 4, dtype=torch.float32).reshape(2, 16, 4)
+    same = pool_patch_tokens(patches, patch_pool=1)
+    assert torch.equal(same, patches)
+    pooled = pool_patch_tokens(patches, patch_pool=2)
+    assert pooled.shape == (2, 4, 4)
+
+    lin = torch.nn.Linear(4, 2)
+    unwrapped = unwrap_state_dict(lin)
+    assert set(unwrapped.keys()) == {"weight", "bias"}
