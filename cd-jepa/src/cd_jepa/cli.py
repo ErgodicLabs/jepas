@@ -7,6 +7,7 @@ from cd_jepa.build_eval import EVAL_SPLITS, SONAR_DECODER_ID, run_build_eval
 from cd_jepa.encode_targets import SIGLIP2_MODEL_ID, SONAR_ENCODER_ID, run_encode_targets
 from cd_jepa.evaluate import run_full_eval
 from cd_jepa.infer import DEFAULT_BOX_SPEC, DEFAULT_TARGET_NORM, parse_box_spec, run_infer
+from cd_jepa.llm_decoder import DEFAULT_LLM_MODEL_ID
 from cd_jepa.model import DEFAULT_VISION_BACKBONE
 from cd_jepa.ocr_comix import run_comix_ocr
 from cd_jepa.page_context import run_build_page_context, run_cache_panel_patches
@@ -31,6 +32,7 @@ from cd_jepa.train_flow import (
     run_eval_flow_epoch,
     run_train_flow,
 )
+from cd_jepa.train_llm import LlmTrainConfig, run_eval_llm, run_train_llm
 from cd_jepa.train_page import PageTrainConfig, run_eval_page, run_train_page
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
@@ -251,6 +253,55 @@ def handle_eval_flow_epoch(args: argparse.Namespace) -> None:
         run_preview=args.run_preview,
         sonar_decoder_id=args.sonar_decoder_id,
     )
+
+
+def handle_eval_llm(args: argparse.Namespace) -> None:
+    output_dir = args.output_dir or args.checkpoint.parent
+    run_eval_llm(
+        checkpoint_path=args.checkpoint,
+        processed_dir=args.processed_dir,
+        output_dir=output_dir,
+        splits=tuple(args.splits),
+        patch_cache=args.patch_cache,
+        batch_size=args.batch_size,
+        num_workers=args.num_workers,
+        gen_eval_count=args.gen_eval_count,
+        seed=args.seed,
+    )
+
+
+def handle_train_llm(args: argparse.Namespace) -> None:
+    cfg = LlmTrainConfig(
+        processed_dir=args.processed_dir,
+        backbone_checkpoint=args.backbone_checkpoint,
+        output_dir=args.runs_dir / args.run_name,
+        patch_cache=args.patch_cache,
+        patch_pool=args.patch_pool,
+        llm_model_id=args.llm_model_id,
+        resume_from=args.resume_from,
+        epochs=args.epochs,
+        batch_size=args.batch_size,
+        grad_accum=args.grad_accum,
+        num_workers=args.num_workers,
+        lr_projector=args.lr_projector,
+        lr_lora=args.lr_lora,
+        weight_decay=args.weight_decay,
+        grad_clip=args.grad_clip,
+        max_target_tokens=args.max_target_tokens,
+        bridge_dim=args.bridge_dim,
+        num_visual_queries=args.num_visual_queries,
+        resampler_layers=args.resampler_layers,
+        resampler_heads=args.resampler_heads,
+        lora_rank=args.lora_rank,
+        lora_alpha=args.lora_alpha,
+        lora_dropout=args.lora_dropout,
+        dropout=args.dropout,
+        preview_every=args.preview_every,
+        seed=args.seed,
+        log_every=args.log_every,
+    )
+    best_path = run_train_llm(cfg)
+    print(f"VL-JEPA LLM training complete. Best checkpoint: {best_path}")
 
 
 def handle_train_flow(args: argparse.Namespace) -> None:
@@ -631,6 +682,21 @@ def generate_eval_cli() -> argparse.ArgumentParser:
     eval_flow_ep.add_argument("--sonar-decoder-id", type=str, default=SONAR_DECODER_ID)
     eval_flow_ep.set_defaults(func=handle_eval_flow_epoch)
 
+    eval_llm = subparsers.add_parser(
+        "llm",
+        help="Evaluate a v6 JEPA-to-LLM decoder across all 4 splits and 4 masking modes.",
+    )
+    eval_llm.add_argument("--checkpoint", type=Path, required=True)
+    eval_llm.add_argument("--processed-dir", type=Path, default=DEFAULT_DATA_DIR / "processed_v3")
+    eval_llm.add_argument("--output-dir", type=Path, default=None)
+    eval_llm.add_argument("--splits", nargs="+", default=list(EVAL_SPLITS))
+    eval_llm.add_argument("--patch-cache", type=Path, default=None)
+    eval_llm.add_argument("--batch-size", type=int, default=64)
+    eval_llm.add_argument("--num-workers", type=int, default=4)
+    eval_llm.add_argument("--gen-eval-count", type=int, default=256)
+    eval_llm.add_argument("--seed", type=int, default=42)
+    eval_llm.set_defaults(func=handle_eval_llm)
+
     return parser
 
 
@@ -743,6 +809,42 @@ def generate_train_flow_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def generate_train_llm_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Train v6 VL-JEPA projector + LoRA LLM decoder over frozen homomorphic CD-JEPA."
+    )
+    parser.add_argument("--run-name", type=str, default="v6_jepa_qwen3b")
+    parser.add_argument("--backbone-checkpoint", type=Path, required=True)
+    parser.add_argument("--patch-cache", type=Path, default=None)
+    parser.add_argument("--patch-pool", type=int, default=2)
+    parser.add_argument("--llm-model-id", type=str, default=DEFAULT_LLM_MODEL_ID)
+    parser.add_argument("--resume-from", type=Path, default=None)
+    parser.add_argument("--processed-dir", type=Path, default=DEFAULT_DATA_DIR / "processed_v3")
+    parser.add_argument("--runs-dir", type=Path, default=DEFAULT_RUNS_DIR)
+    parser.add_argument("--epochs", type=int, default=4)
+    parser.add_argument("--batch-size", type=int, default=64)
+    parser.add_argument("--grad-accum", type=int, default=2)
+    parser.add_argument("--num-workers", type=int, default=4)
+    parser.add_argument("--lr-projector", type=float, default=3e-4)
+    parser.add_argument("--lr-lora", type=float, default=1e-4)
+    parser.add_argument("--weight-decay", type=float, default=1e-2)
+    parser.add_argument("--grad-clip", type=float, default=1.0)
+    parser.add_argument("--max-target-tokens", type=int, default=64)
+    parser.add_argument("--bridge-dim", type=int, default=512)
+    parser.add_argument("--num-visual-queries", type=int, default=16)
+    parser.add_argument("--resampler-layers", type=int, default=2)
+    parser.add_argument("--resampler-heads", type=int, default=8)
+    parser.add_argument("--lora-rank", type=int, default=16)
+    parser.add_argument("--lora-alpha", type=float, default=32.0)
+    parser.add_argument("--lora-dropout", type=float, default=0.05)
+    parser.add_argument("--dropout", type=float, default=0.1)
+    parser.add_argument("--preview-every", type=int, default=1)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--log-every", type=int, default=50)
+    parser.set_defaults(func=handle_train_llm)
+    return parser
+
+
 def generate_infer_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Run zero-shot CD-JEPA visual prediction and homomorphic probes on any image."
@@ -820,6 +922,14 @@ def generate_cli() -> argparse.ArgumentParser:
         parents=[train_flow_parser],
         add_help=False,
         help=train_flow_parser.description,
+    )
+
+    train_llm_parser = generate_train_llm_parser()
+    subparsers.add_parser(
+        "train-llm",
+        parents=[train_llm_parser],
+        add_help=False,
+        help=train_llm_parser.description,
     )
 
     eval_parser = generate_eval_cli()
