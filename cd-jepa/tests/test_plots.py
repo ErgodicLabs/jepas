@@ -11,12 +11,14 @@ from cd_jepa.cli import (
     handle_eval_compare,
     handle_eval_plot,
     handle_eval_plot_flow,
+    handle_eval_plot_llm,
     handle_eval_plot_page,
 )
 from cd_jepa.plots import (
     plot_ablation_comparison,
     plot_ablation_loss_curves,
     plot_flow_training_curves,
+    plot_llm_eval_results,
     run_eval_plots,
     run_page_eval_plots,
 )
@@ -478,3 +480,71 @@ def test_plot_flow_training_curves_and_cli(tmp_path: Path) -> None:
     parser = generate_cli()
     args = parser.parse_args(["eval", "plot-flow", "--metrics-jsonl", str(metrics_jsonl)])
     assert args.func is handle_eval_plot_flow
+
+
+def test_plot_llm_eval_results_and_cli(tmp_path: Path) -> None:
+    modes = ("blind_single", "silent_page", "causal_context", "bidirectional_infill")
+    metrics_jsonl = tmp_path / "llm_metrics.jsonl"
+    rows = []
+    for ep in (1, 2):
+        rows.append(
+            {
+                "epoch": ep,
+                "train": {"nll": 3.6 - 0.3 * ep, "ppl": 36.0 - 8.0 * ep, "grad_norm": 1.5},
+                "val": {
+                    "manga_val": {
+                        m: {"nll": 3.4 - 0.1 * ep, "ppl": 30.0 - 2.0 * ep - 0.3 * idx}
+                        for idx, m in enumerate(modes)
+                    },
+                    "comix_val": {
+                        m: {"nll": 3.7 - 0.05 * ep, "ppl": 43.0 - 1.2 * ep - 0.4 * idx}
+                        for idx, m in enumerate(modes)
+                    },
+                },
+            }
+        )
+    metrics_jsonl.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+
+    eval_json = tmp_path / "eval_llm_metrics.json"
+    eval_json.write_text(
+        json.dumps(
+            {
+                "splits": {
+                    sp: {
+                        m: {
+                            "nll": 3.3,
+                            "ppl": (26.0 if sp.startswith("manga") else 39.5) - 0.4 * idx,
+                            "gen_eval_count": 256,
+                            "gen_sonar_cosine": 0.25 + 0.02 * idx,
+                            "gen_cloze_1in10": {"recall_at_1": 0.20 + 0.03 * idx},
+                            "gen_cloze_1in10_l2": {"recall_at_1": 0.16 + 0.02 * idx},
+                            "homo_roundtrip_cos": 0.72 + 0.01 * idx,
+                            "homo_roundtrip_delta": 0.04,
+                        }
+                        for idx, m in enumerate(modes)
+                    }
+                    for sp in ("manga_val", "manga_test", "comix_val", "comix_test")
+                }
+            }
+        )
+    )
+
+    out = plot_llm_eval_results(
+        metrics_jsonl_path=metrics_jsonl,
+        out_path=tmp_path / "v6_llm_results.png",
+        eval_llm_metrics_path=eval_json,
+    )
+    assert out.exists() and out.stat().st_size > 1000
+
+    parser = generate_cli()
+    args = parser.parse_args(
+        [
+            "eval",
+            "plot-llm",
+            "--metrics-jsonl",
+            str(metrics_jsonl),
+            "--eval-metrics",
+            str(eval_json),
+        ]
+    )
+    assert args.func is handle_eval_plot_llm

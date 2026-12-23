@@ -6,7 +6,7 @@ Hands-on experiments with **Joint-Embedding Predictive Architectures (JEPAs)**â€
 
 | Directory | CLI | Modality | Task | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| [cd-jepa](./cd-jepa) | `cdjepa` | Vision + Text (SONAR Space) | **Comic Dialogue JEPA (CD-JEPA):** Homomorphic additive embedding space (`masked + dialogue = unmasked`) in frozen Meta SONAR space with visual dialogue prediction and zero-training text decoding | v3 (`95.3%`/`97.0%` HOMO), v4 page-context (`58.1%` PRED), and v5 flow-matching (`33.4%` $L_2$) evaluated |
+| [cd-jepa](./cd-jepa) | `cdjepa` | Vision + Text (SONAR Space) | **Comic Dialogue JEPA (CD-JEPA):** Homomorphic additive embedding space (`masked + dialogue = unmasked`) in frozen Meta SONAR space with visual dialogue prediction and text decoding | v3 (`95.3%`/`97.0%` HOMO), v4 page-context (`58.1%` PRED), v5 flow-matching (`33.4%` $L_2$), and v6 VL-JEPA LLM readout (`25.10` / `41.41` PPL) evaluated |
 
 ## Workspace Usage
 
