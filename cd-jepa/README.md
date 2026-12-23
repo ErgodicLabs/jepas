@@ -166,6 +166,9 @@ $$\mathcal{L} = \mathcal{L}_{\text{homo}} + \lambda_{\text{sig}}\,\text{SIGReg}\
 
 ---
 
+The [v5 batch stability protocol](./docs/v5-flow-stability.md) compares duplicate
+masking on and off with the same data, checkpoint, and queue.
+
 ## Roadmap Beyond v5
 
 * **v6 VL-JEPA LLM Readout (`CD-JEPA Encoder -> Qwen2.5-3B LoRA Decoder`):** Keep frozen homomorphic `E_V` and GPU-cached patches intact while replacing the frozen SONAR translation bottleneck with a multi-token JEPA-conditioned autoregressive decoder for fluent, scene-grounded comic dialogue.

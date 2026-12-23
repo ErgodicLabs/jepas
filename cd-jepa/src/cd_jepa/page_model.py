@@ -206,6 +206,7 @@ class DuplicateAwareInfoNCEQueue(nn.Module):
         targets: torch.Tensor,
         text_group_ids: torch.Tensor | None = None,
         update_queue: bool = True,
+        mask_duplicates: bool = True,
     ) -> tuple[torch.Tensor, dict[str, float]]:
         norm_p = F.normalize(preds.float(), dim=-1)
         norm_t = F.normalize(targets.float(), dim=-1)
@@ -220,7 +221,7 @@ class DuplicateAwareInfoNCEQueue(nn.Module):
             bank_t = norm_t
 
         sim_p2t = norm_p @ bank_t.T  # (B, B + Q)
-        if text_group_ids is not None:
+        if mask_duplicates and text_group_ids is not None:
             gids = text_group_ids.to(device=device)
             if filled > 0:
                 bank_gids = torch.cat([gids, self.queue_gids[:filled]], dim=0)

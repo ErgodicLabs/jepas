@@ -342,6 +342,8 @@ def handle_train_flow(args: argparse.Namespace) -> None:
         eval_cfg=args.eval_cfg,
         seed=args.seed,
         log_every=args.log_every,
+        mask_duplicates=not args.no_mask_duplicates,
+        stability_probe_size=args.stability_probe_size,
     )
     best_path = run_train_flow(cfg)
     print(f"Flow-matching training complete. Best checkpoint: {best_path}")
@@ -808,6 +810,13 @@ def generate_train_flow_parser() -> argparse.ArgumentParser:
     parser.add_argument("--eval-cfg", type=float, default=2.0)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--log-every", type=int, default=50)
+    parser.add_argument("--no-mask-duplicates", action="store_true")
+    parser.add_argument(
+        "--stability-probe-size",
+        type=int,
+        default=0,
+        help="Log every step and probe retrieval around spikes on this many validation rows.",
+    )
     parser.set_defaults(func=handle_train_flow)
     return parser
 

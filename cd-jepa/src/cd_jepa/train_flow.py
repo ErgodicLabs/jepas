@@ -25,6 +25,7 @@ from cd_jepa.build_eval import (
 )
 from cd_jepa.evaluate import load_checkpoint_model
 from cd_jepa.flow_model import FlowPageContextModel, FlowPredictorConfig, compute_sonar_stats
+from cd_jepa.flow_stability import PROBE_FOLLOWUP, FlowRetrievalProbe, LossSpikes
 from cd_jepa.infer import load_bubble_font
 from cd_jepa.masking import mask_panel_boxes
 from cd_jepa.page_context import (
@@ -86,6 +87,8 @@ class FlowTrainConfig:
     eval_cfg: float = 2.0
     seed: int = 42
     log_every: int = 50
+    mask_duplicates: bool = True
+    stability_probe_size: int = 0
 
 
 def build_panel_other_sonar_lookup(
@@ -433,6 +436,10 @@ def generate_epoch_flow_preview(
 
 
 def run_train_flow(cfg: FlowTrainConfig) -> Path:
+    if cfg.stability_probe_size < 0:
+        raise ValueError("stability_probe_size must be nonnegative")
+    if cfg.stability_probe_size and cfg.patch_cache is None:
+        raise ValueError("The stability probe requires a patch cache")
     seed_everything(cfg.seed)
     cfg.output_dir.mkdir(parents=True, exist_ok=True)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -527,8 +534,9 @@ def run_train_flow(cfg: FlowTrainConfig) -> Path:
         shuffle=True,
         num_workers=min(cfg.num_workers, 4) if use_cache else cfg.num_workers,
         pin_memory=(device.type == "cuda"),
-        persistent_workers=(cfg.num_workers > 0),
+        persistent_workers=(cfg.num_workers > 0 and not cfg.stability_probe_size),
         drop_last=True,
+        generator=(torch.Generator().manual_seed(cfg.seed) if cfg.stability_probe_size else None),
     )
 
     param_groups = [
@@ -545,6 +553,24 @@ def run_train_flow(cfg: FlowTrainConfig) -> Path:
     )
 
     panel_lookup = build_panel_other_sonar_lookup(cfg.processed_dir, sonar_scale=sonar_scale)
+    probe = (
+        FlowRetrievalProbe(
+            cfg.processed_dir, model, panel_patches, sonar_bank, cfg.stability_probe_size
+        )
+        if cfg.stability_probe_size and panel_patches is not None
+        else None
+    )
+    spikes = LossSpikes()
+    followups: set[int] = set()
+    stability_path = cfg.output_dir / "stability_steps.jsonl"
+    if probe is not None:
+        with stability_path.open("x") as f:
+            f.write(
+                json.dumps(
+                    {"global_step": 0, "probe_count": probe.count, "probe_after": probe.recall()}
+                )
+                + "\n"
+            )
     n_flow_params = sum(p.numel() for p in model.flow_net.parameters())
     n_ctx_params = sum(p.numel() for p in model.context_predictor.parameters())
     print(
@@ -586,6 +612,8 @@ def run_train_flow(cfg: FlowTrainConfig) -> Path:
     for epoch in range(start_epoch + 1, end_epoch + 1):
         t0 = time.time()
         model.train()
+        if probe is not None:
+            train_ds.mixed_mode_epoch = epoch
         running: dict[str, list[float]] = {
             "total": [],
             "flow": [],
@@ -637,7 +665,11 @@ def run_train_flow(cfg: FlowTrainConfig) -> Path:
                 l_flow = model.compute_flow_loss(cond, target_sonar, apply_cfg_dropout=True)
                 target_std = model.context_predictor.from_sonar_space(target_sonar)
                 l_nce, nce_diag = queue.compute_loss(
-                    ret_std, target_std, text_group_ids=text_group_ids, update_queue=True
+                    ret_std,
+                    target_std,
+                    text_group_ids=text_group_ids,
+                    update_queue=True,
+                    mask_duplicates=cfg.mask_duplicates,
                 )
                 loss = cfg.w_flow * l_flow + cfg.w_infonce * l_nce
 
@@ -645,9 +677,6 @@ def run_train_flow(cfg: FlowTrainConfig) -> Path:
             grad_norm = float(
                 torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip).item()
             )
-            optimizer.step()
-            scheduler.step()
-
             step_vals = {
                 "total": float(loss.item()),
                 "flow": float(l_flow.item()),
@@ -655,6 +684,39 @@ def run_train_flow(cfg: FlowTrainConfig) -> Path:
                 "grad_norm": grad_norm,
                 "infonce_pos_cos": nce_diag["infonce_pos_cos"],
             }
+            pre_probe = None
+            excess, spike = None, False
+            if probe is not None and nce_diag["queue_fill"] == cfg.queue_size:
+                excess, spike = spikes.observe(step_vals["infonce"])
+                if spike:
+                    pre_probe = probe.recall()
+                    followups.add(global_step + PROBE_FOLLOWUP)
+
+            optimizer.step()
+            scheduler.step()
+
+            if probe is not None:
+                post_probe = None
+                if spike or global_step in followups or global_step % cfg.log_every == 0:
+                    post_probe = probe.recall()
+                    followups.discard(global_step)
+                with stability_path.open("a") as f:
+                    f.write(
+                        json.dumps(
+                            {
+                                "epoch": epoch,
+                                "global_step": global_step,
+                                **step_vals,
+                                **nce_diag,
+                                "clipped": grad_norm > cfg.grad_clip,
+                                "infonce_excess": excess,
+                                "infonce_spike": spike,
+                                "probe_before": pre_probe,
+                                "probe_after": post_probe,
+                            }
+                        )
+                        + "\n"
+                    )
             for key, val in step_vals.items():
                 running[key].append(val)
                 window[key].append(val)

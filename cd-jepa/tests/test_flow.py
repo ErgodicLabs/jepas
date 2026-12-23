@@ -16,8 +16,27 @@ from cd_jepa.flow_model import (
     compute_sonar_stats,
     sample_logit_normal_timesteps,
 )
+from cd_jepa.flow_stability import LossSpikes, cloze_hits
 from cd_jepa.page_context import MAX_PANEL_REL_OFFSET, MAX_SIB_REL_OFFSET, pool_patch_tokens
 from cd_jepa.train_flow import unwrap_state_dict
+
+
+def test_loss_spikes_require_warmup_and_ignore_falling_loss() -> None:
+    detector = LossSpikes(window=4)
+    for _ in range(4):
+        assert detector.observe(4.0) == (None, False)
+    excess, spike = detector.observe(4.25)
+    assert excess == pytest.approx(0.25)
+    assert spike
+    assert detector.observe(3.5) == (-0.5, False)
+
+
+def test_probe_cloze_counts_only_strictly_higher_distractors() -> None:
+    predictions = torch.tensor([[2.0, 0.0], [0.0, 2.0], [1.0, 0.0]])
+    candidates = torch.tensor(
+        [[[1.0, 0.0], [0.0, 1.0]], [[1.0, 0.0], [0.0, 1.0]], [[1.0, 0.0], [1.0, 0.0]]]
+    )
+    assert cloze_hits(predictions, candidates).tolist() == [True, False, True]
 
 
 def test_compute_sonar_stats_and_roundtrip() -> None:
@@ -125,12 +144,17 @@ def test_cli_parses_train_flow_and_eval_flow() -> None:
             "10",
             "--flow-layers",
             "8",
+            "--no-mask-duplicates",
+            "--stability-probe-size",
+            "256",
         ]
     )
     assert t_args.func is handle_train_flow
     assert t_args.backbone_checkpoint == Path("v3.pt")
     assert t_args.init_context_from == Path("v4.pt")
     assert t_args.flow_layers == 8
+    assert t_args.no_mask_duplicates
+    assert t_args.stability_probe_size == 256
 
     e_args = parser.parse_args(
         [

@@ -120,6 +120,22 @@ def test_duplicate_aware_infonce_queue_wraps_and_masks_duplicates() -> None:
     assert torch.isfinite(loss2)
 
 
+def test_duplicate_mask_ablation_keeps_queue_contents() -> None:
+    masked = DuplicateAwareInfoNCEQueue(sonar_dim=2, queue_size=4)
+    unmasked = DuplicateAwareInfoNCEQueue(sonar_dim=2, queue_size=4)
+    targets = torch.eye(2)
+    groups = torch.tensor([0, 1])
+    for _ in range(2):
+        on_loss, on = masked.compute_loss(targets, targets, groups)
+        off_loss, off = unmasked.compute_loss(targets, targets, groups, mask_duplicates=False)
+    assert on["queue_fill"] == off["queue_fill"] == 2
+    assert on["infonce_masked_negs"] == 2
+    assert off["infonce_masked_negs"] == 0
+    assert on_loss < off_loss
+    assert torch.equal(masked.queue_vecs, unmasked.queue_vecs)
+    assert torch.equal(masked.queue_gids, unmasked.queue_gids)
+
+
 def test_cli_parses_v4_page_commands() -> None:
     parser = generate_cli()
     a1 = parser.parse_args(["data", "build-page-context", "--checkpoint", "runs/v3/best.pt"])
