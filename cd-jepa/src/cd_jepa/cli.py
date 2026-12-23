@@ -407,6 +407,7 @@ def handle_train(args: argparse.Namespace) -> None:
         visual_dim=args.visual_dim,
         w_ortho_zero=args.w_ortho_zero,
         w_vis_inv=args.w_vis_inv,
+        compile_model=args.compile,
         seed=args.seed,
         log_every=args.log_every,
         init_from=args.init_from,
@@ -781,6 +782,11 @@ def generate_train_parser() -> argparse.ArgumentParser:
         type=float,
         default=1.0,
         help="Weight enforcing text-invariance in the visual subspace when --visual-dim > 0.",
+    )
+    parser.add_argument(
+        "--compile",
+        action="store_true",
+        help="Enable torch.compile on encode_panel and predict_dialogue during CUDA training.",
     )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--log-every", type=int, default=50)
