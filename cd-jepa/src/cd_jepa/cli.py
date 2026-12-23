@@ -5,6 +5,7 @@ from pathlib import Path
 from cd_jepa.build_eval import EVAL_SPLITS, SONAR_DECODER_ID, run_build_eval
 from cd_jepa.encode_targets import SIGLIP2_MODEL_ID, SONAR_ENCODER_ID, run_encode_targets
 from cd_jepa.evaluate import run_full_eval
+from cd_jepa.infer import DEFAULT_BOX_SPEC, DEFAULT_TARGET_NORM, parse_box_spec, run_infer
 from cd_jepa.model import DEFAULT_VISION_BACKBONE
 from cd_jepa.ocr_comix import run_comix_ocr
 from cd_jepa.plots import (
@@ -177,6 +178,41 @@ def handle_train(args: argparse.Namespace) -> None:
     )
     best_path = run_train(cfg)
     print(f"Training complete. Best checkpoint: {best_path}")
+
+
+def handle_infer(args: argparse.Namespace) -> None:
+    num_imgs = len(args.images)
+    if not args.boxes:
+        boxes = [parse_box_spec(DEFAULT_BOX_SPEC) for _ in range(num_imgs)]
+    elif len(args.boxes) == 1:
+        boxes = [parse_box_spec(args.boxes[0]) for _ in range(num_imgs)]
+    elif len(args.boxes) == num_imgs:
+        boxes = [parse_box_spec(b) for b in args.boxes]
+    else:
+        raise ValueError(f"Expected 1 or {num_imgs} --boxes values, got {len(args.boxes)}")
+
+    overlay_texts: list[str | None]
+    if not args.overlay_texts:
+        overlay_texts = [None for _ in range(num_imgs)]
+    elif len(args.overlay_texts) == num_imgs:
+        overlay_texts = [t if t.strip() else None for t in args.overlay_texts]
+    else:
+        raise ValueError(
+            f"Expected {num_imgs} --overlay-texts values, got {len(args.overlay_texts)}"
+        )
+
+    run_infer(
+        checkpoint_path=args.checkpoint,
+        image_paths=args.images,
+        boxes=boxes,
+        overlay_texts=overlay_texts,
+        output_grid=args.output_grid,
+        output_json=args.output_json,
+        device_name=args.device,
+        sonar_decoder_id=args.sonar_decoder_id,
+        target_norm=args.target_norm,
+        pad_frac=args.pad_frac,
+    )
 
 
 def generate_data_cli() -> argparse.ArgumentParser:
@@ -366,6 +402,40 @@ def generate_train_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def generate_infer_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Run zero-shot CD-JEPA visual prediction and homomorphic probes on any image."
+    )
+    parser.add_argument("--checkpoint", type=Path, required=True)
+    parser.add_argument("--images", type=Path, nargs="+", required=True)
+    parser.add_argument(
+        "--boxes",
+        type=str,
+        nargs="*",
+        default=[],
+        help="Normalized x1,y1,x2,y2 query box(es); pass 1 to reuse or 1 per image.",
+    )
+    parser.add_argument(
+        "--overlay-texts",
+        type=str,
+        nargs="*",
+        default=[],
+        help="Optional dialogue string per image to run a homomorphic subtraction probe.",
+    )
+    parser.add_argument(
+        "--output-grid",
+        type=Path,
+        default=PACKAGE_ROOT / "assets" / "infer_grid.png",
+    )
+    parser.add_argument("--output-json", type=Path, default=None)
+    parser.add_argument("--device", type=str, choices=["auto", "cpu", "cuda"], default="auto")
+    parser.add_argument("--sonar-decoder-id", type=str, default=SONAR_DECODER_ID)
+    parser.add_argument("--target-norm", type=float, default=DEFAULT_TARGET_NORM)
+    parser.add_argument("--pad-frac", type=float, default=0.08)
+    parser.set_defaults(func=handle_infer)
+    return parser
+
+
 def generate_cli() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="cdjepa",
@@ -401,6 +471,14 @@ def generate_cli() -> argparse.ArgumentParser:
         parents=[eval_parser],
         add_help=False,
         help=eval_parser.description,
+    )
+
+    infer_parser = generate_infer_parser()
+    subparsers.add_parser(
+        "infer",
+        parents=[infer_parser],
+        add_help=False,
+        help=infer_parser.description,
     )
 
     return parser
