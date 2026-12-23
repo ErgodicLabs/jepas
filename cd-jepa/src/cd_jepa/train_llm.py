@@ -64,6 +64,14 @@ class LlmTrainConfig:
     log_every: int = 50
 
 
+def resolve_llm_hidden_size(llm: Any) -> int:
+    text_cfg = getattr(llm.config, "text_config", llm.config)
+    hidden = getattr(text_cfg, "hidden_size", None)
+    if hidden is not None:
+        return int(hidden)
+    return int(llm.get_input_embeddings().weight.shape[-1])
+
+
 def load_frozen_llm_with_lora(
     cfg: JepaLlmConfig,
     device: torch.device,
@@ -72,7 +80,7 @@ def load_frozen_llm_with_lora(
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token = tokenizer.eos_token
     dtype = torch.bfloat16 if device.type == "cuda" else torch.float32
-    llm = AutoModelForCausalLM.from_pretrained(cfg.llm_model_id, torch_dtype=dtype)
+    llm = AutoModelForCausalLM.from_pretrained(cfg.llm_model_id, dtype=dtype)
     for p in llm.parameters():
         p.requires_grad_(False)
     llm.to(device)
@@ -309,7 +317,7 @@ def render_llm_qualitative_grid(
     draw.text((pad, 12), "Masked Target Panel", fill=(240, 242, 245), font=h_font)
     draw.text(
         (pad * 2 + panel_size, 12),
-        "v6 VL-JEPA (Homomorphic CD-JEPA Encoder -> Qwen2.5-3B LoRA Decoder, No Text Pictured)",
+        "v6 VL-JEPA (Homomorphic CD-JEPA Encoder -> LoRA LLM Decoder, No Text Pictured)",
         fill=(240, 242, 245),
         font=h_font,
     )
@@ -502,7 +510,7 @@ def run_train_llm(cfg: LlmTrainConfig) -> Path:
         lora_dropout=cfg.lora_dropout,
     )
     tokenizer, llm = load_frozen_llm_with_lora(init_llm_cfg, device=device)
-    llm_dim = int(llm.config.hidden_size)
+    llm_dim = resolve_llm_hidden_size(llm)
     llm_cfg = JepaLlmConfig(**{**asdict(init_llm_cfg), "llm_dim": llm_dim})
     projector = JepaPrefixProjector(llm_cfg).to(device)
 

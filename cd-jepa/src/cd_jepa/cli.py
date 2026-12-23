@@ -813,7 +813,7 @@ def generate_train_llm_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Train v6 VL-JEPA projector + LoRA LLM decoder over frozen homomorphic CD-JEPA."
     )
-    parser.add_argument("--run-name", type=str, default="v6_jepa_qwen3b")
+    parser.add_argument("--run-name", type=str, default="v6_jepa_qwen35_4b")
     parser.add_argument("--backbone-checkpoint", type=Path, required=True)
     parser.add_argument("--patch-cache", type=Path, default=None)
     parser.add_argument("--patch-pool", type=int, default=2)
