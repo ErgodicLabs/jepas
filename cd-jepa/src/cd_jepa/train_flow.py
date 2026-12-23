@@ -1,4 +1,8 @@
 import json
+import os
+import shutil
+import subprocess
+import sys
 import textwrap
 import time
 from dataclasses import asdict, dataclass
@@ -53,9 +57,11 @@ class FlowTrainConfig:
     backbone_checkpoint: Path
     output_dir: Path
     init_context_from: Path | None = None
+    resume_from: Path | None = None
     patch_cache: Path | None = None
     patch_pool: int = 1
     compile_model: bool = False
+    async_eval: bool = False
     preview_every: int = 0
     sonar_decoder_id: str = SONAR_DECODER_ID
     epochs: int = 10
@@ -479,7 +485,18 @@ def run_train_flow(cfg: FlowTrainConfig) -> Path:
     )
     model = FlowPageContextModel(flow_cfg, sonar_mean=sonar_mean, sonar_std=sonar_std).to(device)
 
-    if cfg.init_context_from is not None:
+    start_epoch = 0
+    best_score = -1.0
+    if cfg.resume_from is not None:
+        res_payload = torch.load(cfg.resume_from, map_location="cpu", weights_only=False)
+        model.load_state_dict(res_payload["model_state_dict"])
+        start_epoch = int(res_payload.get("epoch", 0))
+        best_score = float(res_payload.get("selection_score", -1.0))
+        print(
+            f"Resumed full FlowPageContextModel from {cfg.resume_from} "
+            f"(start_epoch={start_epoch}, prev_best={best_score:.4f})"
+        )
+    elif cfg.init_context_from is not None:
         init_payload = torch.load(cfg.init_context_from, map_location="cpu", weights_only=False)
         model.context_predictor.load_state_dict(init_payload["predictor_state_dict"])
         print(f"Warm-started context_predictor from {cfg.init_context_from}")
@@ -556,10 +573,17 @@ def run_train_flow(cfg: FlowTrainConfig) -> Path:
     step_losses_path = cfg.output_dir / "step_losses.jsonl"
     best_path = cfg.output_dir / "best.pt"
     last_path = cfg.output_dir / "last.pt"
-    best_score = -1.0
+    async_ckpt_dir = cfg.output_dir / "async_eval_ckpts"
+    best_score_file = cfg.output_dir / "best_score.json"
+    if cfg.async_eval and best_score > -1.0 and not best_score_file.exists():
+        best_score_file.write_text(
+            json.dumps({"best_score": best_score, "epoch": start_epoch}) + "\n"
+        )
     global_step = 0
+    end_epoch = start_epoch + cfg.epochs
+    eval_proc: subprocess.Popen[bytes] | None = None
 
-    for epoch in range(1, cfg.epochs + 1):
+    for epoch in range(start_epoch + 1, end_epoch + 1):
         t0 = time.time()
         model.train()
         running: dict[str, list[float]] = {
@@ -571,7 +595,7 @@ def run_train_flow(cfg: FlowTrainConfig) -> Path:
         }
         window: dict[str, list[float]] = {k: [] for k in running}
 
-        pbar = tqdm(train_loader, desc=f"FlowEpoch {epoch}/{cfg.epochs}")
+        pbar = tqdm(train_loader, desc=f"FlowEpoch {epoch}/{end_epoch}")
         for batch in pbar:
             global_step += 1
             box_norm = batch["box_norm"].to(device, non_blocking=True)
@@ -650,6 +674,69 @@ def run_train_flow(cfg: FlowTrainConfig) -> Path:
                 for v in window.values():
                     v.clear()
 
+        train_avgs = {k: float(np.mean(v)) for k, v in running.items()}
+        train_elapsed = round(time.time() - t0, 1)
+        run_preview = cfg.preview_every > 0 and (
+            epoch % cfg.preview_every == 0 or epoch == end_epoch
+        )
+
+        if cfg.async_eval:
+            if eval_proc is not None:
+                ret_code = eval_proc.wait()
+                if ret_code != 0:
+                    raise RuntimeError(f"Background flow-epoch eval failed with code {ret_code}")
+            async_ckpt_dir.mkdir(parents=True, exist_ok=True)
+            ep_ckpt = async_ckpt_dir / f"ep{epoch:03d}.pt"
+            ckpt_payload = {
+                "epoch": epoch,
+                "flow_config": asdict(flow_cfg),
+                "backbone_checkpoint": str(cfg.backbone_checkpoint),
+                "model_state_dict": unwrap_state_dict(model),
+                "selection_score": best_score,
+            }
+            torch.save(ckpt_payload, ep_ckpt)
+            shutil.copy2(ep_ckpt, last_path)
+            cmd = [
+                sys.executable,
+                "-m",
+                "cd_jepa.cli",
+                "eval",
+                "flow-epoch",
+                "--checkpoint",
+                str(ep_ckpt),
+                "--output-dir",
+                str(cfg.output_dir),
+                "--processed-dir",
+                str(cfg.processed_dir),
+                "--batch-size",
+                str(cfg.batch_size),
+                "--num-workers",
+                str(cfg.num_workers),
+                "--num-steps",
+                str(cfg.eval_steps),
+                "--guidance-scale",
+                str(cfg.eval_cfg),
+                "--seed",
+                str(cfg.seed),
+                "--train-metrics-json",
+                json.dumps(train_avgs),
+                "--elapsed-sec",
+                str(train_elapsed),
+                "--sonar-decoder-id",
+                cfg.sonar_decoder_id,
+            ]
+            if cfg.patch_cache is not None:
+                cmd.extend(["--patch-cache", str(cfg.patch_cache)])
+            if run_preview:
+                cmd.append("--run-preview")
+            print(
+                f"[FlowEpoch {epoch}/{end_epoch}] train_sec={train_elapsed:.1f}s "
+                f"fm={train_avgs['flow']:.4f} nce={train_avgs['infonce']:.3f} "
+                f"-> launched async eval/preview worker"
+            )
+            eval_proc = subprocess.Popen(cmd)
+            continue
+
         val_metrics: dict[str, dict[str, Any]] = {}
         for sp in ("manga_val", "comix_val"):
             val_metrics[sp] = {}
@@ -681,7 +768,6 @@ def run_train_flow(cfg: FlowTrainConfig) -> Path:
                 ]
             )
         )
-        train_avgs = {k: float(np.mean(v)) for k, v in running.items()}
         epoch_record: dict[str, Any] = {
             "epoch": epoch,
             "elapsed_sec": round(time.time() - t0, 1),
@@ -693,7 +779,7 @@ def run_train_flow(cfg: FlowTrainConfig) -> Path:
             f.write(json.dumps(epoch_record) + "\n")
 
         print(
-            f"[FlowEpoch {epoch}/{cfg.epochs}] "
+            f"[FlowEpoch {epoch}/{end_epoch}] "
             f"fm={train_avgs['flow']:.4f} nce={train_avgs['infonce']:.3f} | "
             f"manga_val sample R@1(10) "
             f"blind={mv['blind_single']['sample_cloze_1in10']['recall_at_1']:.3f} "
@@ -718,7 +804,7 @@ def run_train_flow(cfg: FlowTrainConfig) -> Path:
             best_score = score
             torch.save(ckpt_payload, best_path)
 
-        if cfg.preview_every > 0 and (epoch % cfg.preview_every == 0 or epoch == cfg.epochs):
+        if run_preview:
             generate_epoch_flow_preview(
                 model=model,
                 vision_model=vision_model,
@@ -732,7 +818,134 @@ def run_train_flow(cfg: FlowTrainConfig) -> Path:
                 guidance_scale=cfg.eval_cfg,
             )
 
+    if eval_proc is not None:
+        ret_code = eval_proc.wait()
+        if ret_code != 0:
+            raise RuntimeError(f"Final background flow-epoch eval failed with code {ret_code}")
+
     return best_path
+
+
+def run_eval_flow_epoch(
+    checkpoint_path: Path,
+    output_dir: Path,
+    processed_dir: Path,
+    train_metrics: dict[str, float],
+    elapsed_sec: float,
+    patch_cache: Path | None = None,
+    batch_size: int = 512,
+    num_workers: int = 4,
+    num_steps: int = 20,
+    guidance_scale: float = 2.0,
+    seed: int = 42,
+    run_preview: bool = False,
+    sonar_decoder_id: str = SONAR_DECODER_ID,
+) -> float:
+    """Run per-epoch 4-mode validation, update metrics.jsonl & best.pt, and optionally preview."""
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    payload = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+    epoch = int(payload["epoch"])
+    flow_cfg = FlowPredictorConfig(**payload["flow_config"])
+    model = FlowPageContextModel(flow_cfg).to(device)
+    model.load_state_dict(payload["model_state_dict"])
+    model.eval()
+
+    panel_patches: torch.Tensor | None = None
+    vision_model: torch.nn.Module | None = None
+    if patch_cache is not None:
+        panel_patches = load_patch_cache_tensor(patch_cache, device=device)
+    else:
+        backbone_model = load_checkpoint_model(Path(payload["backbone_checkpoint"]), device)
+        vision_model = backbone_model.vision_model
+        vision_model.eval()
+
+    panel_lookup = build_panel_other_sonar_lookup(
+        processed_dir, sonar_scale=float(flow_cfg.sonar_scale)
+    )
+    val_metrics: dict[str, dict[str, Any]] = {}
+    for sp in ("manga_val", "comix_val"):
+        val_metrics[sp] = {}
+        for mode in EVAL_CONTEXT_MODES:
+            m, _, _, _ = evaluate_flow_mode(
+                vision_model=vision_model,
+                model=model,
+                processed_dir=processed_dir,
+                split=sp,
+                mode=mode,
+                device=device,
+                panel_lookup=panel_lookup,
+                panel_patches=panel_patches,
+                batch_size=batch_size,
+                num_workers=num_workers,
+                num_steps=num_steps,
+                guidance_scale=guidance_scale,
+                seed=seed,
+            )
+            val_metrics[sp][mode] = m
+
+    mv = val_metrics["manga_val"]
+    score = float(
+        np.mean(
+            [
+                mv[m]["sample_cloze_1in10"]["recall_at_1"]
+                for m in ("silent_page", "causal_context", "bidirectional_infill")
+            ]
+        )
+    )
+    epoch_record: dict[str, Any] = {
+        "epoch": epoch,
+        "elapsed_sec": elapsed_sec,
+        "train": train_metrics,
+        "val": val_metrics,
+        "selection_score": score,
+    }
+    metrics_path = output_dir / "metrics.jsonl"
+    with metrics_path.open("a") as f:
+        f.write(json.dumps(epoch_record) + "\n")
+
+    best_score_file = output_dir / "best_score.json"
+    prev_best = -1.0
+    if best_score_file.exists():
+        prev_best = float(json.loads(best_score_file.read_text()).get("best_score", -1.0))
+
+    if score > prev_best:
+        payload["selection_score"] = score
+        tmp_best = output_dir / "best.pt.tmp"
+        torch.save(payload, tmp_best)
+        os.replace(tmp_best, output_dir / "best.pt")
+        best_score_file.write_text(json.dumps({"best_score": score, "epoch": epoch}) + "\n")
+
+    print(
+        f"[AsyncEval Ep {epoch}] "
+        f"manga_val sample R@1(10) "
+        f"blind={mv['blind_single']['sample_cloze_1in10']['recall_at_1']:.3f} "
+        f"silent={mv['silent_page']['sample_cloze_1in10']['recall_at_1']:.3f} "
+        f"causal={mv['causal_context']['sample_cloze_1in10']['recall_at_1']:.3f} "
+        f"bidir={mv['bidirectional_infill']['sample_cloze_1in10']['recall_at_1']:.3f} | "
+        f"cos={mv['bidirectional_infill']['sample_cosine']:.3f} "
+        f"norm_r={mv['bidirectional_infill']['sample_norm_ratio']:.3f} "
+        f"homo_rt={mv['bidirectional_infill']['homo_roundtrip_cos']:.3f} "
+        f"({mv['bidirectional_infill']['homo_roundtrip_delta']:+.3f})"
+    )
+
+    if run_preview:
+        generate_epoch_flow_preview(
+            model=model,
+            vision_model=vision_model,
+            panel_patches=panel_patches,
+            processed_dir=processed_dir,
+            out_png=output_dir / "previews" / f"ep{epoch:02d}_qualitative.png",
+            epoch=epoch,
+            device=device,
+            sonar_decoder_id=sonar_decoder_id,
+            num_steps=max(num_steps, 25),
+            guidance_scale=guidance_scale,
+        )
+
+    if checkpoint_path.parent.name == "async_eval_ckpts" and checkpoint_path.exists():
+        checkpoint_path.unlink()
+
+    return score
 
 
 def render_flow_qualitative_grid(

@@ -1,4 +1,5 @@
 import argparse
+import json
 from importlib.metadata import version
 from pathlib import Path
 
@@ -23,7 +24,12 @@ from cd_jepa.prepare_data import (
     write_processed_tables,
 )
 from cd_jepa.train import TrainConfig, run_train
-from cd_jepa.train_flow import FlowTrainConfig, run_eval_flow, run_train_flow
+from cd_jepa.train_flow import (
+    FlowTrainConfig,
+    run_eval_flow,
+    run_eval_flow_epoch,
+    run_train_flow,
+)
 from cd_jepa.train_page import PageTrainConfig, run_eval_page, run_train_page
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
@@ -218,14 +224,34 @@ def handle_eval_flow(args: argparse.Namespace) -> None:
     )
 
 
+def handle_eval_flow_epoch(args: argparse.Namespace) -> None:
+    run_eval_flow_epoch(
+        checkpoint_path=args.checkpoint,
+        output_dir=args.output_dir,
+        processed_dir=args.processed_dir,
+        train_metrics=json.loads(args.train_metrics_json),
+        elapsed_sec=args.elapsed_sec,
+        patch_cache=args.patch_cache,
+        batch_size=args.batch_size,
+        num_workers=args.num_workers,
+        num_steps=args.num_steps,
+        guidance_scale=args.guidance_scale,
+        seed=args.seed,
+        run_preview=args.run_preview,
+        sonar_decoder_id=args.sonar_decoder_id,
+    )
+
+
 def handle_train_flow(args: argparse.Namespace) -> None:
     cfg = FlowTrainConfig(
         processed_dir=args.processed_dir,
         backbone_checkpoint=args.backbone_checkpoint,
         init_context_from=args.init_context_from,
+        resume_from=args.resume_from,
         patch_cache=args.patch_cache,
         patch_pool=args.patch_pool,
         compile_model=args.compile,
+        async_eval=args.async_eval,
         preview_every=args.preview_every,
         sonar_decoder_id=args.sonar_decoder_id,
         output_dir=args.runs_dir / args.run_name,
@@ -559,6 +585,27 @@ def generate_eval_cli() -> argparse.ArgumentParser:
     eval_flow.add_argument("--seed", type=int, default=42)
     eval_flow.set_defaults(func=handle_eval_flow)
 
+    eval_flow_ep = subparsers.add_parser(
+        "flow-epoch",
+        help="Run single-epoch flow validation and optional preview (used by --async-eval).",
+    )
+    eval_flow_ep.add_argument("--checkpoint", type=Path, required=True)
+    eval_flow_ep.add_argument("--output-dir", type=Path, required=True)
+    eval_flow_ep.add_argument(
+        "--processed-dir", type=Path, default=DEFAULT_DATA_DIR / "processed_v3"
+    )
+    eval_flow_ep.add_argument("--patch-cache", type=Path, default=None)
+    eval_flow_ep.add_argument("--train-metrics-json", type=str, default="{}")
+    eval_flow_ep.add_argument("--elapsed-sec", type=float, default=0.0)
+    eval_flow_ep.add_argument("--batch-size", type=int, default=512)
+    eval_flow_ep.add_argument("--num-workers", type=int, default=4)
+    eval_flow_ep.add_argument("--num-steps", type=int, default=20)
+    eval_flow_ep.add_argument("--guidance-scale", type=float, default=2.0)
+    eval_flow_ep.add_argument("--seed", type=int, default=42)
+    eval_flow_ep.add_argument("--run-preview", action="store_true")
+    eval_flow_ep.add_argument("--sonar-decoder-id", type=str, default=SONAR_DECODER_ID)
+    eval_flow_ep.set_defaults(func=handle_eval_flow_epoch)
+
     return parser
 
 
@@ -636,9 +683,11 @@ def generate_train_flow_parser() -> argparse.ArgumentParser:
     parser.add_argument("--run-name", type=str, default="v5_flow_page")
     parser.add_argument("--backbone-checkpoint", type=Path, required=True)
     parser.add_argument("--init-context-from", type=Path, default=None)
+    parser.add_argument("--resume-from", type=Path, default=None)
     parser.add_argument("--patch-cache", type=Path, default=None)
     parser.add_argument("--patch-pool", type=int, default=1)
     parser.add_argument("--compile", action="store_true")
+    parser.add_argument("--async-eval", action="store_true")
     parser.add_argument("--preview-every", type=int, default=0)
     parser.add_argument("--sonar-decoder-id", type=str, default=SONAR_DECODER_ID)
     parser.add_argument("--processed-dir", type=Path, default=DEFAULT_DATA_DIR / "processed_v3")
