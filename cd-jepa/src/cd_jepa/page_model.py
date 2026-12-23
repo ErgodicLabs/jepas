@@ -92,7 +92,7 @@ class PageContextPredictor(nn.Module):
             torch.tensor(config.sonar_scale, dtype=torch.float32),
         )
 
-    def forward(
+    def encode_context(
         self,
         patch_tokens: torch.Tensor,
         box_norm: torch.Tensor,
@@ -137,11 +137,37 @@ class PageContextPredictor(nn.Module):
         memory_key_padding_mask = torch.cat([patch_pad_mask, ctx_pad_mask, sib_pad_mask], dim=1)
 
         query = self.box_encoder(encode_box_geom(box_norm)).unsqueeze(1)
-        attended = self.decoder(
+        return self.decoder(
             tgt=query,
             memory=memory,
             memory_key_padding_mask=memory_key_padding_mask,
         ).squeeze(1)
+
+    def forward(
+        self,
+        patch_tokens: torch.Tensor,
+        box_norm: torch.Tensor,
+        ctx_panel_embs: torch.Tensor,
+        ctx_panel_rel_pos: torch.Tensor,
+        ctx_panel_state: torch.Tensor,
+        ctx_panel_valid: torch.Tensor,
+        sib_sonar_embs: torch.Tensor,
+        sib_boxes: torch.Tensor,
+        sib_rel_order: torch.Tensor,
+        sib_valid: torch.Tensor,
+    ) -> torch.Tensor:
+        attended = self.encode_context(
+            patch_tokens=patch_tokens,
+            box_norm=box_norm,
+            ctx_panel_embs=ctx_panel_embs,
+            ctx_panel_rel_pos=ctx_panel_rel_pos,
+            ctx_panel_state=ctx_panel_state,
+            ctx_panel_valid=ctx_panel_valid,
+            sib_sonar_embs=sib_sonar_embs,
+            sib_boxes=sib_boxes,
+            sib_rel_order=sib_rel_order,
+            sib_valid=sib_valid,
+        )
         return self.out_head(attended)
 
     def to_sonar_space(self, standardized_vec: torch.Tensor) -> torch.Tensor:
