@@ -36,6 +36,7 @@ def plot_training_curves(
     base_eval: dict[str, Any] | None,
     baselines: dict[str, Any],
     out_path: Path,
+    title_prefix: str = "v1",
 ) -> None:
     if not epochs:
         raise ValueError("Cannot plot training curves with zero epoch records")
@@ -192,9 +193,9 @@ def plot_training_curves(
     ax.set_xlabel("Epoch (0 = Untrained Base)")
     ax.set_ylabel("Recall")
     ax.set_xticks(eval_x)
-    ax.set_ylim(0.0, 0.72)
+    ax.set_ylim(0.0, 1.02)
     ax.grid(True, alpha=0.3)
-    ax.legend(fontsize=8.0, frameon=True, loc="center right")
+    ax.legend(fontsize=8.0, frameon=True, loc="upper left", ncol=2)
 
     # Panel D: Collapse & Visual Retention Diagnostics
     ax = axes[1, 1]
@@ -238,7 +239,7 @@ def plot_training_curves(
     ax.legend(lines, [str(line.get_label()) for line in lines], fontsize=8.0, loc="upper right")
 
     fig.suptitle(
-        "CD-JEPA v1 Baseline: Losses, Retrieval Progression, and Collapse Diagnostics",
+        f"CD-JEPA {title_prefix}: Losses, Retrieval Progression, and Collapse Diagnostics",
         fontsize=13.5,
         fontweight="bold",
         y=0.985,
@@ -253,6 +254,7 @@ def plot_final_eval_bars(
     eval_metrics: dict[str, Any],
     baselines: dict[str, Any],
     out_path: Path,
+    title_prefix: str = "v1",
 ) -> None:
     split_order = [
         sp
@@ -341,12 +343,12 @@ def plot_final_eval_bars(
     ax.set_xticks(x)
     ax.set_xticklabels(labels, fontsize=9)
     ax.set_ylabel("Recall")
-    ax.set_ylim(0.0, 0.78)
+    ax.set_ylim(0.0, 1.08)
     ax.grid(True, axis="y", alpha=0.3)
     ax.legend(fontsize=8.0, loc="upper center", ncol=2, frameon=True)
 
     fig.suptitle(
-        "CD-JEPA v1 Final Evaluation Across In-Domain Manga & Zero-Shot Held-Out CoMix Books",
+        f"CD-JEPA {title_prefix}: Final Eval Across In-Domain Manga & Zero-Shot CoMix Books",
         fontsize=12.5,
         fontweight="bold",
         y=0.98,
@@ -371,8 +373,8 @@ def run_eval_plots(
 
     curves_path = output_dir / f"{prefix}_training_curves.png"
     bars_path = output_dir / f"{prefix}_final_eval_bars.png"
-    plot_training_curves(epochs, base_eval, baselines, curves_path)
-    plot_final_eval_bars(eval_metrics, baselines, bars_path)
+    plot_training_curves(epochs, base_eval, baselines, curves_path, title_prefix=prefix)
+    plot_final_eval_bars(eval_metrics, baselines, bars_path, title_prefix=prefix)
     print(f"Saved training curves -> {curves_path}")
     print(f"Saved final eval bars -> {bars_path}")
     return curves_path, bars_path

@@ -13,6 +13,7 @@ from cd_jepa.plots import (
     run_eval_plots,
 )
 from cd_jepa.prepare_data import (
+    apply_cached_comix_ocr,
     print_summary,
     process_comix_tars,
     process_manga_shards,
@@ -40,6 +41,24 @@ def handle_data_prepare(args: argparse.Namespace) -> None:
     )
     all_panels = manga_panels + comix_panels
     all_bubbles = manga_bubbles + comix_bubbles
+    if args.reuse_comix_ocr_from is not None:
+        restored = apply_cached_comix_ocr(all_bubbles, args.reuse_comix_ocr_from)
+        valid_comix_panels = {row["panel_uid"] for row in all_bubbles if row["source"] == "comix"}
+        all_panels = [
+            row
+            for row in all_panels
+            if row["source"] != "comix" or row["panel_uid"] in valid_comix_panels
+        ]
+        # Update num_bubbles for CoMix panels after filtering empty OCR rows.
+        comix_counts: dict[str, int] = {}
+        for row in all_bubbles:
+            if row["source"] == "comix":
+                p_uid = str(row["panel_uid"])
+                comix_counts[p_uid] = comix_counts.get(p_uid, 0) + 1
+        for row in all_panels:
+            if row["source"] == "comix":
+                row["num_bubbles"] = comix_counts[str(row["panel_uid"])]
+        print(f"Restored {restored} cached CoMix OCR bubbles from {args.reuse_comix_ocr_from}")
     write_processed_tables(args.output_dir, all_panels, all_bubbles)
     print_summary(all_panels, all_bubbles)
 
@@ -151,6 +170,7 @@ def handle_train(args: argparse.Namespace) -> None:
         w_pred=args.w_pred,
         pred_reg=args.pred_reg,
         w_pred_reg=args.w_pred_reg,
+        duplicate_aware_infonce=not args.no_duplicate_aware_infonce,
         seed=args.seed,
         log_every=args.log_every,
         init_from=args.init_from,
@@ -178,6 +198,12 @@ def generate_data_cli() -> argparse.ArgumentParser:
         default=["train-00000.parquet", "train-00001.parquet", "train-00002.parquet"],
     )
     prep.add_argument("--manga-eval-shard", type=str, default="train-00003.parquet")
+    prep.add_argument(
+        "--reuse-comix-ocr-from",
+        type=Path,
+        default=None,
+        help="Optional existing bubbles.parquet from which to copy cached CoMix OCR strings.",
+    )
     prep.set_defaults(func=handle_data_prepare)
 
     ocr = subparsers.add_parser(
@@ -328,6 +354,11 @@ def generate_train_parser() -> argparse.ArgumentParser:
         default="none",
     )
     parser.add_argument("--w-pred-reg", type=float, default=0.2)
+    parser.add_argument(
+        "--no-duplicate-aware-infonce",
+        action="store_true",
+        help="Disable masking off-diagonal duplicate normalized dialogue texts in InfoNCE.",
+    )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--log-every", type=int, default=50)
     parser.add_argument("--init-from", type=Path, default=None)
