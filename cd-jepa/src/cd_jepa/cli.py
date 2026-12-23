@@ -15,6 +15,7 @@ from cd_jepa.plots import (
     plot_ablation_comparison,
     plot_ablation_loss_curves,
     plot_flow_training_curves,
+    plot_llm_eval_results,
     run_eval_plots,
     run_page_eval_plots,
 )
@@ -216,6 +217,16 @@ def handle_eval_plot_flow(args: argparse.Namespace) -> None:
         metrics_jsonl_path=args.metrics_jsonl,
         out_path=args.output,
         cfg_sweep=cfg_sweep,
+        title_prefix=args.prefix,
+    )
+
+
+def handle_eval_plot_llm(args: argparse.Namespace) -> None:
+    plot_llm_eval_results(
+        metrics_jsonl_path=args.metrics_jsonl,
+        out_path=args.output,
+        eval_llm_metrics_path=args.eval_metrics,
+        step_losses_path=args.step_losses,
         title_prefix=args.prefix,
     )
 
@@ -699,6 +710,21 @@ def generate_eval_cli() -> argparse.ArgumentParser:
     eval_llm.add_argument("--gen-eval-count", type=int, default=256)
     eval_llm.add_argument("--seed", type=int, default=42)
     eval_llm.set_defaults(func=handle_eval_llm)
+
+    plot_llm = subparsers.add_parser(
+        "plot-llm",
+        help="Render v6 VL-JEPA LLM decoder training curves, 4-split PPL, and SONAR check plots.",
+    )
+    plot_llm.add_argument("--metrics-jsonl", type=Path, required=True)
+    plot_llm.add_argument("--eval-metrics", type=Path, default=None)
+    plot_llm.add_argument("--step-losses", type=Path, default=None)
+    plot_llm.add_argument(
+        "--output",
+        type=Path,
+        default=PACKAGE_ROOT / "assets" / "v6_llm_results.png",
+    )
+    plot_llm.add_argument("--prefix", type=str, default="v6")
+    plot_llm.set_defaults(func=handle_eval_plot_llm)
 
     return parser
 
