@@ -99,6 +99,28 @@ def test_evaluate_cloze_retrieval_perfect_and_worst() -> None:
     assert wrong["recall_at_1"] == 0.0
     assert wrong["mrr"] == pytest.approx(0.25)
 
+    # L2 retrieval distinguishes scale even when two vectors point in the exact same direction.
+    scaled_bank = torch.tensor([[1.0, 0.0], [10.0, 0.0], [0.0, 1.0]])
+    query = torch.tensor([[1.1, 0.0]])
+    l2_res = evaluate_cloze_retrieval(
+        pred_vectors=query,
+        target_bank=scaled_bank,
+        target_indices=[0],
+        distractor_lists=[[1, 2]],
+        metric="l2",
+    )
+    assert l2_res["recall_at_1"] == 1.0
+
+    far_query = torch.tensor([[9.8, 0.0]])
+    l2_far = evaluate_cloze_retrieval(
+        pred_vectors=far_query,
+        target_bank=scaled_bank,
+        target_indices=[0],
+        distractor_lists=[[1, 2]],
+        metric="l2",
+    )
+    assert l2_far["recall_at_1"] == 0.0
+
 
 def test_resolve_manga_shards_unique_boxes_and_cached_ocr(tmp_path: Path) -> None:
     data_dir = tmp_path / "data"

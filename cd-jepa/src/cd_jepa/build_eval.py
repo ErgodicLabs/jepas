@@ -56,9 +56,16 @@ def evaluate_cloze_retrieval(
     target_bank: torch.Tensor,
     target_indices: list[int],
     distractor_lists: list[list[int]],
+    metric: str = "cosine",
 ) -> dict[str, float]:
-    norm_bank = F.normalize(target_bank.float(), dim=-1)
-    norm_preds = F.normalize(pred_vectors.float(), dim=-1)
+    if metric not in ("cosine", "l2"):
+        raise ValueError(f"Unsupported retrieval metric: {metric!r} (expected 'cosine' or 'l2')")
+
+    bank_f = target_bank.float()
+    preds_f = pred_vectors.float()
+    if metric == "cosine":
+        bank_f = F.normalize(bank_f, dim=-1)
+        preds_f = F.normalize(preds_f, dim=-1)
 
     r1_hits = 0
     r5_hits = 0
@@ -69,8 +76,12 @@ def evaluate_cloze_retrieval(
         zip(target_indices, distractor_lists, strict=True)
     ):
         cand_ids = [t_idx, *distractors]
-        cand_vecs = norm_bank[cand_ids]
-        scores = torch.mv(cand_vecs, norm_preds[row_pos])
+        cand_vecs = bank_f[cand_ids]
+        if metric == "cosine":
+            scores = torch.mv(cand_vecs, preds_f[row_pos])
+        else:
+            # Negate squared L2 distance so higher score still means closer candidate.
+            scores = -(cand_vecs - preds_f[row_pos]).square().sum(dim=-1)
         # Count strictly higher scores to get 1-based rank of candidate 0 (true target).
         rank = int((scores > scores[0]).sum().item()) + 1
         if rank == 1:

@@ -128,6 +128,9 @@ def evaluate_split(
     )
     homo_all_cos = float(F.cosine_similarity(delta_all_all, panel_sums, dim=-1).mean().item())
     pred_cos = float(F.cosine_similarity(pred_all, targets, dim=-1).mean().item())
+    pred_rel_l2 = float(
+        ((pred_all - targets).norm(dim=-1) / targets.norm(dim=-1).clamp(min=1e-8)).mean().item()
+    )
 
     metrics: dict[str, Any] = {
         "split": split,
@@ -136,10 +139,16 @@ def evaluate_split(
             "cosine": homo_cos,
             "rel_l2": homo_rel_l2,
             "cloze_1in10": evaluate_cloze_retrieval(
-                delta_single_all, sonar_bank, bubble_ids, dist_10
+                delta_single_all, sonar_bank, bubble_ids, dist_10, metric="cosine"
             ),
             "cloze_1in50": evaluate_cloze_retrieval(
-                delta_single_all, sonar_bank, bubble_ids, dist_50
+                delta_single_all, sonar_bank, bubble_ids, dist_50, metric="cosine"
+            ),
+            "cloze_1in10_l2": evaluate_cloze_retrieval(
+                delta_single_all, sonar_bank, bubble_ids, dist_10, metric="l2"
+            ),
+            "cloze_1in50_l2": evaluate_cloze_retrieval(
+                delta_single_all, sonar_bank, bubble_ids, dist_50, metric="l2"
             ),
         },
         "homomorphic_all": {
@@ -147,8 +156,19 @@ def evaluate_split(
         },
         "visual_pred": {
             "cosine": pred_cos,
-            "cloze_1in10": evaluate_cloze_retrieval(pred_all, sonar_bank, bubble_ids, dist_10),
-            "cloze_1in50": evaluate_cloze_retrieval(pred_all, sonar_bank, bubble_ids, dist_50),
+            "rel_l2": pred_rel_l2,
+            "cloze_1in10": evaluate_cloze_retrieval(
+                pred_all, sonar_bank, bubble_ids, dist_10, metric="cosine"
+            ),
+            "cloze_1in50": evaluate_cloze_retrieval(
+                pred_all, sonar_bank, bubble_ids, dist_50, metric="cosine"
+            ),
+            "cloze_1in10_l2": evaluate_cloze_retrieval(
+                pred_all, sonar_bank, bubble_ids, dist_10, metric="l2"
+            ),
+            "cloze_1in50_l2": evaluate_cloze_retrieval(
+                pred_all, sonar_bank, bubble_ids, dist_50, metric="l2"
+            ),
         },
         "collapse": {
             "e_masked_std_mean": float(e_masked_all.std(dim=0).mean().item()),
@@ -273,8 +293,10 @@ def run_full_eval(
         print(
             f"[{split:10s}] "
             f"HOMO cos={hs['cosine']:.3f} R@1(10)={hs['cloze_1in10']['recall_at_1']:.3f} "
+            f"L2@1(10)={hs['cloze_1in10_l2']['recall_at_1']:.3f} "
             f"R@1(50)={hs['cloze_1in50']['recall_at_1']:.3f} | "
             f"PRED cos={vp['cosine']:.3f} R@1(10)={vp['cloze_1in10']['recall_at_1']:.3f} "
+            f"L2@1(10)={vp['cloze_1in10_l2']['recall_at_1']:.3f} "
             f"R@5(10)={vp['cloze_1in10']['recall_at_5']:.3f} "
             f"R@1(50)={vp['cloze_1in50']['recall_at_1']:.3f} | "
             f"eff_rank={col['e_masked_eff_rank']:.1f} vis_corr={col['visual_anchor_corr']:.3f}"
