@@ -297,6 +297,8 @@ def handle_train_llm(args: argparse.Namespace) -> None:
         lora_dropout=args.lora_dropout,
         dropout=args.dropout,
         grad_checkpoint=not args.no_grad_checkpoint,
+        compile_model=args.compile,
+        length_bucket=not args.no_length_bucket,
         preview_every=args.preview_every,
         seed=args.seed,
         log_every=args.log_every,
@@ -840,6 +842,8 @@ def generate_train_llm_parser() -> argparse.ArgumentParser:
     parser.add_argument("--lora-dropout", type=float, default=0.05)
     parser.add_argument("--dropout", type=float, default=0.1)
     parser.add_argument("--no-grad-checkpoint", action="store_true")
+    parser.add_argument("--compile", action="store_true")
+    parser.add_argument("--no-length-bucket", action="store_true")
     parser.add_argument("--preview-every", type=int, default=1)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--log-every", type=int, default=50)

@@ -1,7 +1,9 @@
 import json
 import math
+import random
 import textwrap
 import time
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -12,7 +14,7 @@ import torch
 import torch.nn.functional as F
 from PIL import Image, ImageDraw
 from safetensors.torch import load_file
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Sampler
 from tqdm import tqdm
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -61,9 +63,54 @@ class LlmTrainConfig:
     lora_dropout: float = 0.05
     dropout: float = 0.1
     grad_checkpoint: bool = True
+    compile_model: bool = False
+    length_bucket: bool = True
     preview_every: int = 1
     seed: int = 42
     log_every: int = 50
+
+
+class LengthBucketBatchSampler(Sampler[list[int]]):
+    """Shuffled mega-bucket sampler grouping similar-length dialogues to minimize padding."""
+
+    def __init__(
+        self,
+        lengths: list[int],
+        batch_size: int,
+        mega_mult: int = 32,
+        drop_last: bool = True,
+        seed: int = 42,
+    ) -> None:
+        self.lengths = lengths
+        self.batch_size = batch_size
+        self.mega_mult = mega_mult
+        self.drop_last = drop_last
+        self.seed = seed
+        self.epoch = 0
+
+    def __len__(self) -> int:
+        if self.drop_last:
+            return len(self.lengths) // self.batch_size
+        return (len(self.lengths) + self.batch_size - 1) // self.batch_size
+
+    def __iter__(self) -> Iterator[list[int]]:
+        rng = random.Random(self.seed + self.epoch)
+        self.epoch += 1
+        indices = list(range(len(self.lengths)))
+        rng.shuffle(indices)
+
+        mega_size = self.batch_size * self.mega_mult
+        batches: list[list[int]] = []
+        for start in range(0, len(indices), mega_size):
+            chunk = indices[start : start + mega_size]
+            chunk.sort(key=lambda idx: self.lengths[idx])
+            for b_start in range(0, len(chunk), self.batch_size):
+                batch = chunk[b_start : b_start + self.batch_size]
+                if len(batch) == self.batch_size or not self.drop_last:
+                    batches.append(batch)
+
+        rng.shuffle(batches)
+        return iter(batches)
 
 
 def resolve_llm_hidden_size(llm: Any) -> int:
@@ -154,9 +201,12 @@ def build_lm_inputs(
         encoded_targets.append(toks)
         max_len = max(max_len, len(toks))
 
-    target_ids = torch.full((batch_size, max_len), pad_id, dtype=torch.long, device=device)
-    target_mask = torch.zeros((batch_size, max_len), dtype=torch.bool, device=device)
-    target_labels = torch.full((batch_size, max_len), -100, dtype=torch.long, device=device)
+    # Pad to a multiple of 8 for Tensor Core alignment and minimal torch.compile shape churn.
+    padded_len = min(max_target_tokens, ((max_len + 7) // 8) * 8)
+
+    target_ids = torch.full((batch_size, padded_len), pad_id, dtype=torch.long, device=device)
+    target_mask = torch.zeros((batch_size, padded_len), dtype=torch.bool, device=device)
+    target_labels = torch.full((batch_size, padded_len), -100, dtype=torch.long, device=device)
     for i, toks in enumerate(encoded_targets):
         n = len(toks)
         t_tensor = torch.tensor(toks, dtype=torch.long, device=device)
@@ -573,15 +623,41 @@ def run_train_llm(cfg: LlmTrainConfig) -> Path:
         seed=cfg.seed,
         skip_image=use_cache,
     )
-    train_loader = DataLoader(
-        train_ds,
-        batch_size=cfg.batch_size,
-        shuffle=True,
-        num_workers=min(cfg.num_workers, 4) if use_cache else cfg.num_workers,
-        pin_memory=(device.type == "cuda"),
-        persistent_workers=(cfg.num_workers > 0),
-        drop_last=True,
-    )
+    if cfg.length_bucket:
+        train_lengths = [
+            min(
+                cfg.max_target_tokens,
+                len(tokenizer.encode(bubble_texts[b_idx], add_special_tokens=False)) + 1,
+            )
+            for b_idx in train_ds.split_bubble_indices
+        ]
+        batch_sampler = LengthBucketBatchSampler(
+            lengths=train_lengths,
+            batch_size=cfg.batch_size,
+            drop_last=True,
+            seed=cfg.seed,
+        )
+        train_loader = DataLoader(
+            train_ds,
+            batch_sampler=batch_sampler,
+            num_workers=min(cfg.num_workers, 4) if use_cache else cfg.num_workers,
+            pin_memory=(device.type == "cuda"),
+            persistent_workers=(cfg.num_workers > 0),
+        )
+        print(
+            f"Enabled length-bucketed batching "
+            f"(median_toks={int(np.median(train_lengths))}, mean_toks={np.mean(train_lengths):.1f})"
+        )
+    else:
+        train_loader = DataLoader(
+            train_ds,
+            batch_size=cfg.batch_size,
+            shuffle=True,
+            num_workers=min(cfg.num_workers, 4) if use_cache else cfg.num_workers,
+            pin_memory=(device.type == "cuda"),
+            persistent_workers=(cfg.num_workers > 0),
+            drop_last=True,
+        )
 
     lora_params = [p for p in llm.parameters() if p.requires_grad]
     proj_params = list(projector.parameters())
@@ -595,7 +671,13 @@ def run_train_llm(cfg: LlmTrainConfig) -> Path:
             {"params": lora_params, "lr": cfg.lr_lora},
         ],
         weight_decay=cfg.weight_decay,
+        fused=(device.type == "cuda"),
     )
+
+    llm_forward: Any = llm
+    if cfg.compile_model and device.type == "cuda":
+        llm_forward = torch.compile(llm, dynamic=True)
+        print("Enabled torch.compile(dynamic=True) on LLM forward + fused AdamW")
     steps_per_epoch = max(len(train_loader) // max(cfg.grad_accum, 1), 1)
     total_opt_steps = max(cfg.epochs * steps_per_epoch, 1)
     warmup_steps = max(int(0.05 * total_opt_steps), 1)
@@ -680,7 +762,7 @@ def run_train_llm(cfg: LlmTrainConfig) -> Path:
                     max_target_tokens=cfg.max_target_tokens,
                 )
                 step_loss, _ = compute_target_lm_loss(
-                    llm=llm,
+                    llm=llm_forward,
                     inputs_embeds=inputs_embeds,
                     attention_mask=attention_mask,
                     target_labels=target_labels,

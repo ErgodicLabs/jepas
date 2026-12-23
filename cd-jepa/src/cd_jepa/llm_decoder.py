@@ -215,17 +215,24 @@ class JepaPrefixProjector(nn.Module):
         return prefix_embeds, prefix_mask
 
 
+def clean_module_key(name: str) -> str:
+    return name.replace("._orig_mod.", ".").replace("_orig_mod.", "")
+
+
 def extract_trainable_state_dict(
     projector: JepaPrefixProjector,
     llm_model: nn.Module,
 ) -> dict[str, dict[str, torch.Tensor]]:
     """Save only trainable projector and LoRA parameters (tiny portable checkpoint)."""
     lora_state = {
-        name: param.detach().cpu()
+        clean_module_key(name): param.detach().cpu()
         for name, param in llm_model.named_parameters()
         if param.requires_grad
     }
-    proj_state = {name: tensor.detach().cpu() for name, tensor in projector.state_dict().items()}
+    proj_state = {
+        clean_module_key(name): tensor.detach().cpu()
+        for name, tensor in projector.state_dict().items()
+    }
     return {"projector": proj_state, "lora": lora_state}
 
 
@@ -235,7 +242,7 @@ def load_trainable_state_dict(
     saved: dict[str, dict[str, torch.Tensor]],
 ) -> None:
     projector.load_state_dict(saved["projector"])
-    lora_params = dict(llm_model.named_parameters())
+    lora_params = {clean_module_key(name): p for name, p in llm_model.named_parameters()}
     missing = [name for name in saved["lora"] if name not in lora_params]
     if missing:
         raise KeyError(f"Missing LoRA parameters in target LLM: {missing[:5]}")
