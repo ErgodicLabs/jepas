@@ -108,7 +108,7 @@ uv run cdjepa train --run-name v1_baseline_joint --init-from cd-jepa/runs/v1_bas
 uv run cdjepa eval run --checkpoint cd-jepa/runs/v1_baseline_joint/best.pt
 ```
 
-See [CD-JEPA v1 Baseline Results](./docs/v1-baseline-results.md), [CD-JEPA Anti-Averaging Regularization Ablation Study](./docs/v1-anti-averaging-ablation.md), [CD-JEPA v2 Extended InfoNCE Results](./docs/v2-extended-results.md), and [CD-JEPA v3 Scaled Results](./docs/v3-scaled-results.md) (13 shards, `95.3%` manga / `97.0%` zero-shot CoMix homomorphic 1-in-10 R@1; `38.2%` manga / `26.7%` CoMix visual prediction R@1, with both cosine and strict $L_2$ Cloze retrieval).
+See [CD-JEPA v1 Baseline Results](./docs/v1-baseline-results.md), [CD-JEPA Anti-Averaging Regularization Ablation Study](./docs/v1-anti-averaging-ablation.md), [CD-JEPA v2 Extended InfoNCE Results](./docs/v2-extended-results.md), [CD-JEPA v3 Scaled Results](./docs/v3-scaled-results.md) (13 shards, `95.3%` manga / `97.0%` zero-shot CoMix homomorphic 1-in-10 R@1; `38.2%` manga / `26.7%` CoMix single-panel visual prediction R@1), and [CD-JEPA v4 Page-Context Results](./docs/v4-page-context-results.md) (arbitrary masked/unmasked page context + 4,096-queue InfoNCE: `58.1%` manga / `32.5%` zero-shot CoMix 1-in-10 R@1; `28.5%` manga / `12.6%` CoMix 1-in-50 R@1).
 
 ### 3. Input Masking (On the Fly)
 
@@ -166,8 +166,8 @@ $$\mathcal{L} = \mathcal{L}_{\text{homo}} + \lambda_{\text{sig}}\,\text{SIGReg}\
 
 ---
 
-## Roadmap Beyond v1
+## Roadmap Beyond v4
 
-* **Scale and broaden comics:** Scale to all shards of `manga-magi-pages` and add public-domain Western comics (`emanuelevivoli/comix-v0_1-pages`) to test cross-style generalization.
-* **Context ablations:** Add preceding-panel visual context and sibling-bubble SONAR embeddings.
+* **Multi-page / chapter context and patch-level neighbor tokens:** Extend v4 beyond single pooled neighbor vectors to multi-token visual summaries across preceding pages so `silent_page` captures fine visual continuity.
+* **Cross-style training:** Mix public-domain Western comics (`emanuelevivoli/comix-v0_1-pages`) into training to eliminate manga-specific priors on Western panels.
 * **Multilingual comics:** Exploit SONAR's 202-language space to test Japanese manga panels decoded directly into English.

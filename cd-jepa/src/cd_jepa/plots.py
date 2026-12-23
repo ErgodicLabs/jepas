@@ -899,3 +899,320 @@ def plot_ablation_loss_curves(
     plt.close(fig)
     print(f"Saved ablation loss curves -> {out_path}")
     return out_path
+
+
+PAGE_MODE_STYLE: tuple[tuple[str, str, str, str], ...] = (
+    ("blind_single", "Blind Single (Target Only)", "#64748b", "o"),
+    ("silent_page", "Silent Page (Visual Only)", "#0ea5e9", "s"),
+    ("causal_context", "Causal Page Context", "#f59e0b", "^"),
+    ("bidirectional_infill", "Bidirectional Page Infill", "#dc2626", "D"),
+)
+
+
+def plot_page_training_curves(
+    metrics_jsonl_path: Path,
+    baselines_path: Path,
+    out_path: Path,
+    v3_eval_metrics_path: Path | None = None,
+    title_prefix: str = "v4",
+) -> Path:
+    records = load_jsonl_records(metrics_jsonl_path)
+    if not records:
+        raise ValueError(f"No epoch records found in {metrics_jsonl_path}")
+
+    baselines = json.loads(baselines_path.read_text())
+    v3_eval = (
+        json.loads(v3_eval_metrics_path.read_text())
+        if v3_eval_metrics_path is not None and v3_eval_metrics_path.exists()
+        else None
+    )
+    epochs = [int(r["epoch"]) for r in records]
+
+    fig, axes = plt.subplots(2, 2, figsize=(14.5, 9.6), dpi=160)
+    fig.patch.set_facecolor("#ffffff")
+
+    # Panel A (0, 0): Training losses and positive/hard-negative cosine similarity
+    ax = axes[0, 0]
+    l_tot = ax.plot(
+        epochs,
+        [float(r["train"]["total"]) for r in records],
+        marker="o",
+        linewidth=2.3,
+        color="#1f2937",
+        label="Total Loss (left)",
+    )
+    l_mse = ax.plot(
+        epochs,
+        [float(r["train"]["mse"]) for r in records],
+        marker="s",
+        linewidth=2.0,
+        color="#2563eb",
+        label="MSE Loss (left)",
+    )
+    l_nce = ax.plot(
+        epochs,
+        [float(r["train"]["infonce"]) for r in records],
+        marker="^",
+        linewidth=2.0,
+        color="#dc2626",
+        label="InfoNCE Loss (left)",
+    )
+    ax.set_title("Page-Context Predictor Training Losses & Contrastive Margin", fontweight="bold")
+    ax.set_xlabel("Epoch")
+    ax.set_ylabel("Loss")
+    ax.set_xticks(epochs)
+    ax.grid(True, alpha=0.3)
+
+    ax2 = ax.twinx()
+    l_pos = ax2.plot(
+        epochs,
+        [float(r["train"]["infonce_pos_cos"]) for r in records],
+        marker="D",
+        linewidth=1.8,
+        linestyle="--",
+        color="#059669",
+        label="Pos Cos (right)",
+    )
+    l_neg = ax2.plot(
+        epochs,
+        [float(r["train"]["infonce_hard_neg_cos"]) for r in records],
+        marker="v",
+        linewidth=1.8,
+        linestyle=":",
+        color="#9333ea",
+        label="Hard Neg Cos (right)",
+    )
+    ax2.set_ylabel("Cosine Similarity", color="#047857")
+    ax2.set_ylim(0.0, 0.75)
+    lines = l_tot + l_mse + l_nce + l_pos + l_neg
+    ax.legend(lines, [str(ln.get_label()) for ln in lines], fontsize=7.8, loc="upper right")
+
+    panel_specs = (
+        (
+            axes[0, 1],
+            "manga_val",
+            "cloze_1in10",
+            "manga_val 1-in-10 Cloze R@1 by Context Mode",
+            float(baselines["splits"]["manga_val"]["centroid_1in10"]["recall_at_1"]),
+        ),
+        (
+            axes[1, 0],
+            "manga_val",
+            "cloze_1in50",
+            "manga_val 1-in-50 Cloze R@1 by Context Mode",
+            float(baselines["splits"]["manga_val"]["centroid_1in50"]["recall_at_1"]),
+        ),
+        (
+            axes[1, 1],
+            "comix_val",
+            "cloze_1in10",
+            "comix_val (Zero-Shot) 1-in-10 Cloze R@1 by Context Mode",
+            float(baselines["splits"]["comix_val"]["centroid_1in10"]["recall_at_1"]),
+        ),
+    )
+
+    best_epoch = max(records, key=lambda r: float(r.get("selection_score", 0.0)))["epoch"]
+
+    for ax, split_name, cloze_key, title, cent_val in panel_specs:
+        y_max = cent_val
+        end_labels: list[tuple[float, str, str]] = []
+        for mode_key, label, color, marker in PAGE_MODE_STYLE:
+            vals = [
+                float(r["val"][split_name][mode_key][cloze_key]["recall_at_1"]) for r in records
+            ]
+            y_max = max(y_max, max(vals))
+            ax.plot(epochs, vals, marker=marker, linewidth=2.3, color=color, label=label)
+            end_labels.append((vals[-1], f"{vals[-1]:.3f}", color))
+        if v3_eval is not None and split_name in v3_eval.get("splits", {}):
+            v3_val = float(v3_eval["splits"][split_name]["visual_pred"][cloze_key]["recall_at_1"])
+            y_max = max(y_max, v3_val)
+            ax.axhline(
+                v3_val,
+                color="#111827",
+                linestyle="--",
+                linewidth=1.4,
+                label=f"v3 Single-Panel ({v3_val:.3f})",
+            )
+        ax.axvline(
+            int(best_epoch),
+            color="#6b7280",
+            linestyle="-.",
+            linewidth=1.1,
+            alpha=0.65,
+            label=f"Best Checkpoint (Ep {best_epoch})",
+        )
+        ax.axhline(
+            cent_val,
+            color="#9ca3af",
+            linestyle=":",
+            linewidth=1.3,
+            label=f"Centroid ({cent_val:.2f})",
+        )
+        y_top = min(1.0, y_max * 1.24)
+        min_gap = y_top * 0.042
+        placed: list[tuple[float, str, str]] = []
+        for raw_y, text, color in sorted(end_labels, key=lambda item: item[0]):
+            adj_y = raw_y
+            if placed and adj_y - placed[-1][0] < min_gap:
+                adj_y = placed[-1][0] + min_gap
+            placed.append((adj_y, text, color))
+        for adj_y, text, color in placed:
+            ax.annotate(
+                text,
+                (epochs[-1], adj_y),
+                textcoords="offset points",
+                xytext=(6, 0),
+                va="center",
+                fontsize=7.8,
+                color=color,
+            )
+        ax.set_title(title, fontweight="bold")
+        ax.set_xlabel("Epoch")
+        ax.set_ylabel("Recall@1")
+        ax.set_xticks(epochs)
+        ax.set_xlim(min(epochs) - 0.15, max(epochs) + 0.72)
+        ax.set_ylim(0.0, y_top)
+        ax.grid(True, alpha=0.3)
+        ax.legend(fontsize=7.4, frameon=True, loc="lower right")
+
+    fig.suptitle(
+        f"CD-JEPA {title_prefix} Page-Context Predictor: Training Curves & Multi-Mode Validation",
+        fontsize=13.5,
+        fontweight="bold",
+        y=0.985,
+    )
+    fig.tight_layout(rect=(0.0, 0.0, 1.0, 0.96))
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_path, dpi=160)
+    plt.close(fig)
+    print(f"Saved page training curves -> {out_path}")
+    return out_path
+
+
+def plot_page_eval_bars(
+    eval_page_metrics_path: Path,
+    baselines_path: Path,
+    out_path: Path,
+    v3_eval_metrics_path: Path | None = None,
+    title_prefix: str = "v4",
+) -> Path:
+    eval_page = json.loads(eval_page_metrics_path.read_text())
+    baselines = json.loads(baselines_path.read_text())
+    v3_eval = (
+        json.loads(v3_eval_metrics_path.read_text())
+        if v3_eval_metrics_path is not None and v3_eval_metrics_path.exists()
+        else None
+    )
+
+    split_order = [
+        sp
+        for sp in ("manga_val", "manga_test", "comix_val", "comix_test")
+        if sp in eval_page["splits"]
+    ]
+    split_labels = [f"{sp}\n(zero-shot)" if sp.startswith("comix_") else sp for sp in split_order]
+    x = np.arange(len(split_order))
+
+    series_specs: list[tuple[str, str, str]] = []
+    if v3_eval is not None:
+        series_specs.append(("v3_single", "v3 Single-Panel", "#94a3b8"))
+    for mode_key, label, color, _ in PAGE_MODE_STYLE:
+        short_label = label.split(" (")[0]
+        series_specs.append((mode_key, short_label, color))
+
+    n_series = len(series_specs)
+    bar_w = 0.78 / n_series
+    offsets = (np.arange(n_series) - (n_series - 1) / 2.0) * bar_w
+
+    fig, axes = plt.subplots(1, 3, figsize=(17.5, 5.6), dpi=160)
+    fig.patch.set_facecolor("#ffffff")
+
+    metric_panels = (
+        ("cloze_1in10", "1-in-10 Cloze R@1 (Cosine)", "centroid_1in10"),
+        ("cloze_1in50", "1-in-50 Cloze R@1 (Cosine)", "centroid_1in50"),
+        ("cloze_1in10_l2", "1-in-10 Cloze R@1 (Strict L2)", "centroid_1in10"),
+    )
+
+    for ax, (metric_key, title, base_key) in zip(axes, metric_panels, strict=True):
+        panel_max = 0.1
+        for idx, (series_key, label, color) in enumerate(series_specs):
+            vals: list[float] = []
+            for sp in split_order:
+                if series_key == "v3_single":
+                    assert v3_eval is not None
+                    vp = v3_eval["splits"][sp]["visual_pred"]
+                    vals.append(float(vp[metric_key]["recall_at_1"]) if metric_key in vp else 0.0)
+                else:
+                    vals.append(
+                        float(eval_page["splits"][sp][series_key][metric_key]["recall_at_1"])
+                    )
+            panel_max = max(panel_max, max(vals))
+            bars = ax.bar(x + offsets[idx], vals, bar_w, label=label, color=color)
+            for bar in bars:
+                val = bar.get_height()
+                if val > 0.0:
+                    ax.annotate(
+                        f"{val:.2f}",
+                        (bar.get_x() + bar.get_width() / 2.0, val),
+                        textcoords="offset points",
+                        xytext=(0, 3),
+                        ha="center",
+                        va="bottom",
+                        rotation=90,
+                        fontsize=7.2,
+                    )
+        cent_val = float(baselines["splits"][split_order[0]][base_key]["recall_at_1"])
+        ax.axhline(
+            cent_val,
+            color="#6b7280",
+            linestyle=":",
+            linewidth=1.2,
+            label=f"Centroid (~{cent_val:.2f})",
+        )
+        ax.set_title(title, fontweight="bold")
+        ax.set_xticks(x)
+        ax.set_xticklabels(split_labels, fontsize=8.8)
+        ax.set_ylabel("Recall@1")
+        ax.set_ylim(0.0, min(1.05, panel_max * 1.36))
+        ax.grid(True, axis="y", alpha=0.3)
+        ax.legend(fontsize=7.4, frameon=True, loc="upper right", ncol=2)
+
+    fig.suptitle(
+        f"CD-JEPA {title_prefix}: Dialogue Prediction Across Context Regimes"
+        " (In-Domain & Zero-Shot)",
+        fontsize=13.2,
+        fontweight="bold",
+        y=0.98,
+    )
+    fig.tight_layout(rect=(0.0, 0.0, 1.0, 0.94))
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_path, dpi=160)
+    plt.close(fig)
+    print(f"Saved page eval bars -> {out_path}")
+    return out_path
+
+
+def run_page_eval_plots(
+    metrics_jsonl_path: Path,
+    eval_page_metrics_path: Path,
+    baselines_path: Path,
+    output_dir: Path,
+    v3_eval_metrics_path: Path | None = None,
+    prefix: str = "v4",
+) -> tuple[Path, Path]:
+    curves_path = output_dir / f"{prefix}_page_training_curves.png"
+    bars_path = output_dir / f"{prefix}_page_eval_bars.png"
+    plot_page_training_curves(
+        metrics_jsonl_path=metrics_jsonl_path,
+        baselines_path=baselines_path,
+        out_path=curves_path,
+        v3_eval_metrics_path=v3_eval_metrics_path,
+        title_prefix=prefix,
+    )
+    plot_page_eval_bars(
+        eval_page_metrics_path=eval_page_metrics_path,
+        baselines_path=baselines_path,
+        out_path=bars_path,
+        v3_eval_metrics_path=v3_eval_metrics_path,
+        title_prefix=prefix,
+    )
+    return curves_path, bars_path

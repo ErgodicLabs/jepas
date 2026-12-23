@@ -10,11 +10,13 @@ from cd_jepa.cli import (
     handle_eval_ablation_curves,
     handle_eval_compare,
     handle_eval_plot,
+    handle_eval_plot_page,
 )
 from cd_jepa.plots import (
     plot_ablation_comparison,
     plot_ablation_loss_curves,
     run_eval_plots,
+    run_page_eval_plots,
 )
 
 
@@ -314,3 +316,123 @@ def test_plot_ablation_loss_curves_and_cli(tmp_path: Path) -> None:
         ]
     )
     assert args.func is handle_eval_ablation_curves
+
+
+def make_page_mode_metrics(r10: float, r50: float, l2_10: float) -> dict:
+    return {
+        "cosine": 0.30,
+        "rel_l2": 0.95,
+        "cloze_1in10": {"recall_at_1": r10, "recall_at_5": 0.92, "mrr": 0.65},
+        "cloze_1in50": {"recall_at_1": r50, "recall_at_5": 0.60, "mrr": 0.40},
+        "cloze_1in10_l2": {"recall_at_1": l2_10, "recall_at_5": 0.66, "mrr": 0.42},
+        "cloze_1in50_l2": {"recall_at_1": 0.08, "recall_at_5": 0.25, "mrr": 0.18},
+    }
+
+
+def test_run_page_eval_plots_and_cli(tmp_path: Path) -> None:
+    modes = ("blind_single", "silent_page", "causal_context", "bidirectional_infill")
+    metrics_jsonl = tmp_path / "metrics.jsonl"
+    epoch_rows = []
+    for ep in (1, 2):
+        bump = 0.04 * ep
+        epoch_rows.append(
+            {
+                "epoch": ep,
+                "train": {
+                    "total": 3.4 - 0.2 * ep,
+                    "mse": 1.22 - 0.01 * ep,
+                    "infonce": 5.5 - 0.4 * ep,
+                    "infonce_pos_cos": 0.28 + 0.02 * ep,
+                    "infonce_hard_neg_cos": 0.41,
+                },
+                "val": {
+                    "manga_val": {
+                        m: make_page_mode_metrics(0.45 + bump + 0.02 * i, 0.20 + 0.02 * i, 0.22)
+                        for i, m in enumerate(modes)
+                    },
+                    "comix_val": {
+                        m: make_page_mode_metrics(0.24 + bump + 0.01 * i, 0.08 + 0.01 * i, 0.12)
+                        for i, m in enumerate(modes)
+                    },
+                },
+            }
+        )
+    metrics_jsonl.write_text("\n".join(json.dumps(r) for r in epoch_rows) + "\n")
+
+    eval_page = tmp_path / "eval_page_metrics.json"
+    eval_page.write_text(
+        json.dumps(
+            {
+                "splits": {
+                    sp: {
+                        m: make_page_mode_metrics(0.50 + 0.02 * i, 0.25 + 0.02 * i, 0.23)
+                        for i, m in enumerate(modes)
+                    }
+                    for sp in ("manga_val", "manga_test", "comix_val", "comix_test")
+                }
+            }
+        )
+    )
+    v3_eval = tmp_path / "v3_eval.json"
+    v3_eval.write_text(
+        json.dumps(
+            {
+                "splits": {
+                    sp: {
+                        **make_split_metrics(0.95, 0.90, 0.38, 0.88),
+                        "visual_pred": {
+                            "cosine": 0.28,
+                            "cloze_1in10": {"recall_at_1": 0.38, "recall_at_5": 0.88, "mrr": 0.55},
+                            "cloze_1in50": {"recall_at_1": 0.14, "recall_at_5": 0.42, "mrr": 0.26},
+                            "cloze_1in10_l2": {
+                                "recall_at_1": 0.23,
+                                "recall_at_5": 0.65,
+                                "mrr": 0.40,
+                            },
+                        },
+                    }
+                    for sp in ("manga_val", "manga_test", "comix_val", "comix_test")
+                }
+            }
+        )
+    )
+    baselines = tmp_path / "baselines.json"
+    baselines.write_text(
+        json.dumps(
+            {
+                "splits": {
+                    sp: {
+                        "centroid_1in10": {"recall_at_1": 0.10, "recall_at_5": 0.50},
+                        "centroid_1in50": {"recall_at_1": 0.02},
+                    }
+                    for sp in ("manga_val", "manga_test", "comix_val", "comix_test")
+                }
+            }
+        )
+    )
+
+    curves, bars = run_page_eval_plots(
+        metrics_jsonl_path=metrics_jsonl,
+        eval_page_metrics_path=eval_page,
+        baselines_path=baselines,
+        output_dir=tmp_path / "out",
+        v3_eval_metrics_path=v3_eval,
+        prefix="v4",
+    )
+    assert curves.exists() and curves.stat().st_size > 1000
+    assert bars.exists() and bars.stat().st_size > 1000
+
+    parser = generate_cli()
+    args = parser.parse_args(
+        [
+            "eval",
+            "plot-page",
+            "--metrics-jsonl",
+            str(metrics_jsonl),
+            "--eval-metrics",
+            str(eval_page),
+            "--v3-eval-metrics",
+            str(v3_eval),
+        ]
+    )
+    assert args.func is handle_eval_plot_page
