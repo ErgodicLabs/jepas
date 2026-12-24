@@ -105,6 +105,7 @@ def handle_data_build_page_context(args: argparse.Namespace) -> None:
         batch_size=args.batch_size,
         num_workers=args.num_workers,
         pad_frac=args.pad_frac,
+        context_subdir=args.context_subdir,
     )
 
 
@@ -116,6 +117,7 @@ def handle_data_cache_patches(args: argparse.Namespace) -> None:
         batch_size=args.batch_size,
         num_workers=args.num_workers,
         pad_frac=args.pad_frac,
+        context_subdir=args.context_subdir,
     )
 
 
@@ -197,6 +199,9 @@ def handle_eval_page(args: argparse.Namespace) -> None:
         sonar_decoder_id=args.sonar_decoder_id,
         batch_size=args.batch_size,
         num_workers=args.num_workers,
+        context_subdir=args.context_subdir,
+        patch_cache=args.patch_cache,
+        patch_pool=args.patch_pool,
     )
 
 
@@ -363,6 +368,10 @@ def handle_train_page(args: argparse.Namespace) -> None:
         processed_dir=args.processed_dir,
         backbone_checkpoint=args.backbone_checkpoint,
         output_dir=args.runs_dir / args.run_name,
+        context_subdir=args.context_subdir,
+        patch_cache=args.patch_cache,
+        patch_pool=args.patch_pool,
+        compile_model=args.compile,
         epochs=args.epochs,
         batch_size=args.batch_size,
         num_workers=args.num_workers,
@@ -405,8 +414,10 @@ def handle_train(args: argparse.Namespace) -> None:
         w_pred_reg=args.w_pred_reg,
         duplicate_aware_infonce=not args.no_duplicate_aware_infonce,
         visual_dim=args.visual_dim,
+        dual_pool=args.dual_pool,
         w_ortho_zero=args.w_ortho_zero,
         w_vis_inv=args.w_vis_inv,
+        vis_inv_mode=args.vis_inv_mode,
         compile_model=args.compile,
         seed=args.seed,
         log_every=args.log_every,
@@ -509,6 +520,7 @@ def generate_data_cli() -> argparse.ArgumentParser:
     page_ctx.add_argument("--batch-size", type=int, default=64)
     page_ctx.add_argument("--num-workers", type=int, default=8)
     page_ctx.add_argument("--pad-frac", type=float, default=0.08)
+    page_ctx.add_argument("--context-subdir", type=str, default="page_context")
     page_ctx.set_defaults(func=handle_data_build_page_context)
 
     cache_p = subparsers.add_parser(
@@ -521,6 +533,7 @@ def generate_data_cli() -> argparse.ArgumentParser:
     cache_p.add_argument("--batch-size", type=int, default=128)
     cache_p.add_argument("--num-workers", type=int, default=8)
     cache_p.add_argument("--pad-frac", type=float, default=0.08)
+    cache_p.add_argument("--context-subdir", type=str, default="page_context")
     cache_p.set_defaults(func=handle_data_cache_patches)
 
     return parser
@@ -630,6 +643,9 @@ def generate_eval_cli() -> argparse.ArgumentParser:
     eval_page.add_argument("--sonar-decoder-id", type=str, default=SONAR_DECODER_ID)
     eval_page.add_argument("--batch-size", type=int, default=128)
     eval_page.add_argument("--num-workers", type=int, default=8)
+    eval_page.add_argument("--context-subdir", type=str, default="page_context")
+    eval_page.add_argument("--patch-cache", type=Path, default=None)
+    eval_page.add_argument("--patch-pool", type=int, default=1)
     eval_page.set_defaults(func=handle_eval_page)
 
     plot_page = subparsers.add_parser(
@@ -772,6 +788,11 @@ def generate_train_parser() -> argparse.ArgumentParser:
         help="Orthogonal visual subspace width d_V for direct-sum R^{d_V} (+) R^{1024} (0=shared).",
     )
     parser.add_argument(
+        "--dual-pool",
+        action="store_true",
+        help="Use dedicated learned attention poolers over patch tokens for V and T heads.",
+    )
+    parser.add_argument(
         "--w-ortho-zero",
         type=float,
         default=1.0,
@@ -782,6 +803,13 @@ def generate_train_parser() -> argparse.ArgumentParser:
         type=float,
         default=1.0,
         help="Weight enforcing text-invariance in the visual subspace when --visual-dim > 0.",
+    )
+    parser.add_argument(
+        "--vis-inv-mode",
+        type=str,
+        choices=["cosine", "mse"],
+        default="cosine",
+        help="Visual-subspace invariance loss form when --visual-dim > 0 (default: cosine).",
     )
     parser.add_argument(
         "--compile",
@@ -803,6 +831,10 @@ def generate_train_page_parser() -> argparse.ArgumentParser:
     parser.add_argument("--backbone-checkpoint", type=Path, required=True)
     parser.add_argument("--processed-dir", type=Path, default=DEFAULT_DATA_DIR / "processed_v3")
     parser.add_argument("--runs-dir", type=Path, default=DEFAULT_RUNS_DIR)
+    parser.add_argument("--context-subdir", type=str, default="page_context")
+    parser.add_argument("--patch-cache", type=Path, default=None)
+    parser.add_argument("--patch-pool", type=int, default=1)
+    parser.add_argument("--compile", action="store_true")
     parser.add_argument("--epochs", type=int, default=8)
     parser.add_argument("--batch-size", type=int, default=128)
     parser.add_argument("--num-workers", type=int, default=8)

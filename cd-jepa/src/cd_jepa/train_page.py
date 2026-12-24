@@ -24,7 +24,11 @@ from cd_jepa.build_eval import (
 from cd_jepa.evaluate import load_checkpoint_model
 from cd_jepa.infer import load_bubble_font
 from cd_jepa.masking import mask_panel_boxes
-from cd_jepa.page_context import EVAL_CONTEXT_MODES, PageContextDialogueDataset
+from cd_jepa.page_context import (
+    EVAL_CONTEXT_MODES,
+    PageContextDialogueDataset,
+    pool_patch_tokens,
+)
 from cd_jepa.page_model import (
     DuplicateAwareInfoNCEQueue,
     PageContextPredictor,
@@ -38,6 +42,10 @@ class PageTrainConfig:
     processed_dir: Path
     backbone_checkpoint: Path
     output_dir: Path
+    context_subdir: str = "page_context"
+    patch_cache: Path | None = None
+    patch_pool: int = 1
+    compile_model: bool = False
     epochs: int = 8
     batch_size: int = 128
     num_workers: int = 8
@@ -57,7 +65,7 @@ class PageTrainConfig:
 
 
 def evaluate_page_mode(
-    vision_model: torch.nn.Module,
+    vision_model: torch.nn.Module | None,
     predictor: PageContextPredictor,
     processed_dir: Path,
     split: str,
@@ -65,18 +73,24 @@ def evaluate_page_mode(
     device: torch.device,
     batch_size: int = 128,
     num_workers: int = 8,
+    context_subdir: str = "page_context",
+    panel_patches: torch.Tensor | None = None,
+    patch_pool: int = 1,
 ) -> tuple[dict[str, Any], torch.Tensor, list[int]]:
+    use_cache = panel_patches is not None
     dataset = PageContextDialogueDataset(
         processed_dir=processed_dir,
         split=split,
         mode=mode,
         sonar_scale=predictor.config.sonar_scale,
+        skip_image=use_cache,
+        context_subdir=context_subdir,
     )
     loader = DataLoader(
         dataset,
         batch_size=batch_size,
         shuffle=False,
-        num_workers=num_workers,
+        num_workers=min(num_workers, 4) if use_cache else num_workers,
         pin_memory=(device.type == "cuda"),
     )
     cloze_rows = pq.read_table(processed_dir / "eval" / f"cloze_{split}.parquet").to_pylist()
@@ -86,12 +100,12 @@ def evaluate_page_mode(
     target_list: list[torch.Tensor] = []
     bubble_ids: list[int] = []
 
-    vision_model.eval()
+    if vision_model is not None:
+        vision_model.eval()
     predictor.eval()
     use_amp = device.type == "cuda"
     with torch.inference_mode():
         for batch in tqdm(loader, desc=f"Eval {split} [{mode}]", leave=False):
-            img_a = batch["img_all_masked"].to(device, non_blocking=True)
             box = batch["box_norm"].to(device, non_blocking=True)
             ctx_embs = batch["ctx_panel_embs"].to(device, non_blocking=True)
             ctx_pos = batch["ctx_panel_rel_pos"].to(device, non_blocking=True)
@@ -103,7 +117,14 @@ def evaluate_page_mode(
             sib_valid = batch["sib_valid"].to(device, non_blocking=True)
 
             with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_amp):
-                patches = vision_model(pixel_values=img_a).last_hidden_state
+                if panel_patches is not None:
+                    patches = panel_patches[batch["panel_idx"].to(device, non_blocking=True)]
+                else:
+                    if vision_model is None:
+                        raise ValueError("vision_model is required when panel_patches is None")
+                    img_a = batch["img_all_masked"].to(device, non_blocking=True)
+                    raw_p = vision_model(pixel_values=img_a).last_hidden_state
+                    patches = pool_patch_tokens(raw_p, patch_pool=patch_pool)
                 pred_std = predictor(
                     patch_tokens=patches,
                     box_norm=box,
@@ -175,19 +196,49 @@ def run_train_page(cfg: PageTrainConfig) -> Path:
     seed_everything(cfg.seed)
     cfg.output_dir.mkdir(parents=True, exist_ok=True)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    use_amp = device.type == "cuda"
+    if use_amp:
+        torch.set_float32_matmul_precision("high")
 
-    backbone_model = load_checkpoint_model(cfg.backbone_checkpoint, device)
-    vision_model = backbone_model.vision_model
-    for p in vision_model.parameters():
-        p.requires_grad = False
-    vision_model.eval()
-    sonar_scale = float(backbone_model.config.sonar_scale)
-    vision_dim = int(backbone_model.vision_dim)
-    sonar_dim = int(backbone_model.config.sonar_dim)
+    panel_patches: torch.Tensor | None = None
+    vision_model: torch.nn.Module | None = None
+    if cfg.patch_cache is not None:
+        backbone_meta = torch.load(cfg.backbone_checkpoint, map_location="cpu", weights_only=False)
+        backbone_cfg = backbone_meta["model_config"]
+        sonar_scale = float(backbone_cfg["sonar_scale"])
+        sonar_dim = int(backbone_cfg["sonar_dim"])
+        panel_patches = load_file(str(cfg.patch_cache))["patches"].to(device=device)
+        vision_dim = int(panel_patches.shape[-1])
+        print(
+            f"Loaded GPU-resident patch cache from {cfg.patch_cache} "
+            f"(shape={tuple(panel_patches.shape)}, dtype={panel_patches.dtype})"
+        )
+    else:
+        backbone_model = load_checkpoint_model(cfg.backbone_checkpoint, device)
+        vision_model = backbone_model.vision_model
+        for p in vision_model.parameters():
+            p.requires_grad = False
+        vision_model.eval()
+        sonar_scale = float(backbone_model.config.sonar_scale)
+        vision_dim = int(backbone_model.vision_dim)
+        sonar_dim = int(backbone_model.config.sonar_dim)
+
+    use_cache = panel_patches is not None
+    train_dataset = PageContextDialogueDataset(
+        processed_dir=cfg.processed_dir,
+        split="manga_train",
+        mode="train_mixed",
+        sonar_scale=sonar_scale,
+        seed=cfg.seed,
+        skip_image=use_cache,
+        context_subdir=cfg.context_subdir,
+    )
+    panel_emb_dim = int(train_dataset.panel_emb_masked.shape[1])
 
     pred_cfg = PagePredictorConfig(
         vision_dim=vision_dim,
         sonar_dim=sonar_dim,
+        panel_emb_dim=panel_emb_dim,
         predictor_dim=cfg.predictor_dim,
         predictor_layers=cfg.predictor_layers,
         predictor_heads=cfg.predictor_heads,
@@ -201,19 +252,12 @@ def run_train_page(cfg: PageTrainConfig) -> Path:
         temperature=cfg.temperature,
     ).to(device)
 
-    train_dataset = PageContextDialogueDataset(
-        processed_dir=cfg.processed_dir,
-        split="manga_train",
-        mode="train_mixed",
-        sonar_scale=sonar_scale,
-        seed=cfg.seed,
-    )
     train_loader = DataLoader(
         train_dataset,
         batch_size=cfg.batch_size,
         shuffle=True,
         drop_last=True,
-        num_workers=cfg.num_workers,
+        num_workers=min(cfg.num_workers, 4) if use_cache else cfg.num_workers,
         pin_memory=(device.type == "cuda"),
         persistent_workers=(cfg.num_workers > 0),
     )
@@ -222,7 +266,12 @@ def run_train_page(cfg: PageTrainConfig) -> Path:
         predictor.parameters(),
         lr=cfg.lr,
         weight_decay=cfg.weight_decay,
+        fused=(device.type == "cuda"),
     )
+    predictor_fwd: Any = predictor
+    if cfg.compile_model and device.type == "cuda":
+        predictor_fwd = torch.compile(predictor)
+        print("Enabled torch.compile on PageContextPredictor + fused AdamW")
     total_steps = cfg.epochs * len(train_loader)
     scheduler = torch.optim.lr_scheduler.LambdaLR(
         optimizer,
@@ -255,7 +304,6 @@ def run_train_page(cfg: PageTrainConfig) -> Path:
 
         pbar = tqdm(train_loader, desc=f"PageEpoch {epoch}/{cfg.epochs}")
         for batch in pbar:
-            img_a = batch["img_all_masked"].to(device, non_blocking=True)
             box = batch["box_norm"].to(device, non_blocking=True)
             target_std = predictor.from_sonar_space(
                 batch["target_sonar"].to(device, non_blocking=True)
@@ -271,14 +319,21 @@ def run_train_page(cfg: PageTrainConfig) -> Path:
             text_gids = batch["text_group_id"].to(device, non_blocking=True)
 
             optimizer.zero_grad(set_to_none=True)
-            with torch.no_grad():
-                with torch.amp.autocast(
-                    device_type=device.type, dtype=torch.bfloat16, enabled=use_amp
-                ):
-                    patches = vision_model(pixel_values=img_a).last_hidden_state
+            if panel_patches is not None:
+                patches = panel_patches[batch["panel_idx"].to(device, non_blocking=True)]
+            else:
+                if vision_model is None:
+                    raise ValueError("vision_model is required when panel_patches is None")
+                img_a = batch["img_all_masked"].to(device, non_blocking=True)
+                with torch.no_grad():
+                    with torch.amp.autocast(
+                        device_type=device.type, dtype=torch.bfloat16, enabled=use_amp
+                    ):
+                        raw_p = vision_model(pixel_values=img_a).last_hidden_state
+                        patches = pool_patch_tokens(raw_p, patch_pool=cfg.patch_pool)
 
             with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_amp):
-                pred_std = predictor(
+                pred_std = predictor_fwd(
                     patch_tokens=patches,
                     box_norm=box,
                     ctx_panel_embs=ctx_embs,
@@ -353,6 +408,9 @@ def run_train_page(cfg: PageTrainConfig) -> Path:
                     device=device,
                     batch_size=cfg.batch_size,
                     num_workers=cfg.num_workers,
+                    context_subdir=cfg.context_subdir,
+                    panel_patches=panel_patches,
+                    patch_pool=cfg.patch_pool,
                 )
                 val_results[sp][mode] = m
 
@@ -473,6 +531,9 @@ def run_eval_page(
     sonar_decoder_id: str = SONAR_DECODER_ID,
     batch_size: int = 128,
     num_workers: int = 8,
+    context_subdir: str = "page_context",
+    patch_cache: Path | None = None,
+    patch_pool: int = 1,
 ) -> dict[str, Any]:
     output_dir.mkdir(parents=True, exist_ok=True)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -483,9 +544,14 @@ def run_eval_page(
     predictor.load_state_dict(payload["predictor_state_dict"])
     predictor.eval()
 
-    backbone_model = load_checkpoint_model(Path(payload["backbone_checkpoint"]), device)
-    vision_model = backbone_model.vision_model
-    vision_model.eval()
+    panel_patches: torch.Tensor | None = None
+    vision_model: torch.nn.Module | None = None
+    if patch_cache is not None:
+        panel_patches = load_file(str(patch_cache))["patches"].to(device=device)
+    else:
+        backbone_model = load_checkpoint_model(Path(payload["backbone_checkpoint"]), device)
+        vision_model = backbone_model.vision_model
+        vision_model.eval()
 
     all_metrics: dict[str, Any] = {
         "checkpoint": str(checkpoint_path),
@@ -508,6 +574,9 @@ def run_eval_page(
                 device=device,
                 batch_size=batch_size,
                 num_workers=num_workers,
+                context_subdir=context_subdir,
+                panel_patches=panel_patches,
+                patch_pool=patch_pool,
             )
             all_metrics["splits"][split][mode] = m
             vecs_by_split_mode[(split, mode)] = vecs
@@ -531,8 +600,10 @@ def run_eval_page(
                 qual_items.append((sp, int(b_id)))
 
     if qual_items:
-        vision_model.to("cpu")
+        if vision_model is not None:
+            vision_model.to("cpu")
         predictor.to("cpu")
+        panel_patches = None
         if device.type == "cuda":
             torch.cuda.empty_cache()
 

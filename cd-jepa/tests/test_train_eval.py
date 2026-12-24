@@ -149,6 +149,7 @@ def test_direct_sum_orthogonal_subspaces_and_loss(tmp_path: Path) -> None:
     cfg = CDJepaConfig(
         sonar_dim=64,
         visual_dim=48,
+        dual_pool=True,
         predictor_dim=32,
         predictor_layers=2,
         predictor_heads=4,
@@ -156,6 +157,8 @@ def test_direct_sum_orthogonal_subspaces_and_loss(tmp_path: Path) -> None:
     )
     model = CDJepaModel(config=cfg, vision_backbone=DummyVisionBackbone(32, 16), vision_dim=32)
     assert model.is_direct_sum()
+    assert model.sonar_pool is not None
+    assert model.visual_pool is not None
 
     imgs = torch.randn(4, 3, 16, 16)
     e_panel, patches = model.encode_panel(imgs)
@@ -191,6 +194,8 @@ def test_direct_sum_orthogonal_subspaces_and_loss(tmp_path: Path) -> None:
         processed_dir=tmp_path,
         output_dir=tmp_path / "out",
         visual_dim=48,
+        dual_pool=True,
+        vis_inv_mode="cosine",
         pred_reg="infonce",
     )
     loss, stats = compute_batch_losses(model, batch, train_cfg, torch.device("cpu"))
@@ -206,6 +211,9 @@ def test_direct_sum_orthogonal_subspaces_and_loss(tmp_path: Path) -> None:
             "train",
             "--visual-dim",
             "768",
+            "--dual-pool",
+            "--vis-inv-mode",
+            "cosine",
             "--w-ortho-zero",
             "1.5",
             "--w-vis-inv",
@@ -214,6 +222,8 @@ def test_direct_sum_orthogonal_subspaces_and_loss(tmp_path: Path) -> None:
         ]
     )
     assert args.visual_dim == 768
+    assert args.dual_pool is True
+    assert args.vis_inv_mode == "cosine"
     assert args.w_ortho_zero == 1.5
     assert args.w_vis_inv == 0.8
     assert args.compile is True

@@ -47,8 +47,10 @@ class TrainConfig:
     w_pred_reg: float = 0.2
     duplicate_aware_infonce: bool = True
     visual_dim: int = 0
+    dual_pool: bool = False
     w_ortho_zero: float = 1.0
     w_vis_inv: float = 1.0
+    vis_inv_mode: str = "cosine"
     compile_model: bool = False
     seed: int = 42
     log_every: int = 50
@@ -131,9 +133,18 @@ def compute_batch_losses(
     loss_pred = F.mse_loss(pred_std.float(), target_std.float())
 
     if model.is_direct_sum():
-        loss_vis_inv = 0.5 * (
-            F.mse_loss(v_s.float(), v_u.float()) + F.mse_loss(v_a.float(), v_u.float())
-        )
+        if cfg.vis_inv_mode == "cosine":
+            # Scale-free cosine invariance prevents v norms from collapsing under unnormalized MSE.
+            loss_vis_inv = 0.5 * (
+                (1.0 - F.cosine_similarity(v_s.float(), v_u.float(), dim=-1)).mean()
+                + (1.0 - F.cosine_similarity(v_a.float(), v_u.float(), dim=-1)).mean()
+            )
+        elif cfg.vis_inv_mode == "mse":
+            loss_vis_inv = 0.5 * (
+                F.mse_loss(v_s.float(), v_u.float()) + F.mse_loss(v_a.float(), v_u.float())
+            )
+        else:
+            raise ValueError(f"Unsupported vis_inv_mode: {cfg.vis_inv_mode}")
         loss_ortho_zero = F.mse_loss(t_a.float(), torch.zeros_like(t_a, dtype=torch.float32))
     else:
         loss_vis_inv = torch.zeros((), device=device)
@@ -221,6 +232,7 @@ def run_train(cfg: TrainConfig) -> Path:
         vision_model_id=cfg.vision_model_id,
         sonar_dim=int(train_sonar.shape[1]),
         visual_dim=cfg.visual_dim,
+        dual_pool=cfg.dual_pool,
         sonar_scale=sonar_scale,
     )
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")

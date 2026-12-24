@@ -135,3 +135,29 @@ def test_cli_parses_v4_page_commands() -> None:
     a3 = parser.parse_args(["eval", "page", "--checkpoint", "runs/v4/best.pt"])
     assert a3.func is handle_eval_page
     assert a3.checkpoint == Path("runs/v4/best.pt")
+
+
+def test_page_context_predictor_supports_direct_sum_panel_emb_dim() -> None:
+    cfg = PagePredictorConfig(
+        vision_dim=32,
+        sonar_dim=64,
+        panel_emb_dim=112,
+        predictor_dim=32,
+        predictor_layers=2,
+        predictor_heads=4,
+    )
+    model = PageContextPredictor(cfg)
+    out = model(
+        patch_tokens=torch.randn(2, 16, 32),
+        box_norm=torch.tensor([[0.1, 0.1, 0.5, 0.5], [0.2, 0.2, 0.7, 0.7]]),
+        ctx_panel_embs=torch.randn(2, 8, 112),
+        ctx_panel_rel_pos=torch.full((2, 8), 8, dtype=torch.long),
+        ctx_panel_state=torch.ones((2, 8), dtype=torch.long),
+        ctx_panel_valid=torch.ones((2, 8), dtype=torch.bool),
+        sib_sonar_embs=torch.randn(2, 6, 64),
+        sib_boxes=torch.zeros(2, 6, 4),
+        sib_rel_order=torch.full((2, 6), 6, dtype=torch.long),
+        sib_valid=torch.zeros((2, 6), dtype=torch.bool),
+    )
+    assert out.shape == (2, 64)
+    assert torch.isfinite(out).all()
