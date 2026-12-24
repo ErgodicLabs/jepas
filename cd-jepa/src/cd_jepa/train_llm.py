@@ -549,6 +549,7 @@ def generate_llm_qualitative_preview(
     return records
 
 
+@tracking.tracked
 def run_train_llm(cfg: LlmTrainConfig) -> Path:
     seed_everything(cfg.seed)
     cfg.output_dir.mkdir(parents=True, exist_ok=True)
@@ -710,7 +711,7 @@ def run_train_llm(cfg: LlmTrainConfig) -> Path:
         )
         + "\n"
     )
-    run = tracking.start_run(cfg)
+    run = tracking.current_run()
 
     metrics_path = cfg.output_dir / "metrics.jsonl"
     step_losses_path = cfg.output_dir / "step_losses.jsonl"
@@ -891,7 +892,6 @@ def run_train_llm(cfg: LlmTrainConfig) -> Path:
                 vision_model=vision_model,
             )
 
-    tracking.finish(run)
     return best_path
 
 

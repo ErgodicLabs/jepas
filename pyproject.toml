@@ -25,7 +25,7 @@ explicit = true
 
 [tool.uv.sources]
 cd-jepa = { workspace = true }
-runtrack = { git = "https://github.com/hmmrlabs/runtrack", rev = "746d99a9f7143666e9103ff03d6821cf5c48b79d" }
+runtrack = { git = "https://github.com/hmmrlabs/runtrack", rev = "1464b44605971083025e69d24cf3a7f69b9c9ac5" }
 torch = [
     { index = "pytorch-cu130", marker = "sys_platform == 'linux'" },
 ]

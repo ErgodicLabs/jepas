@@ -3,8 +3,8 @@ revision = 5
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'linux'",
-    "python_full_version < '3.15' and sys_platform == 'linux'",
     "python_full_version >= '3.15' and sys_platform != 'linux'",
+    "python_full_version < '3.15' and sys_platform == 'linux'",
     "python_full_version < '3.15' and sys_platform != 'linux'",
 ]
 
@@ -167,7 +167,7 @@ requires-dist = [
     { name = "pillow", specifier = ">=11.0.0" },
     { name = "protobuf", specifier = ">=5.29.0" },
     { name = "pyarrow", specifier = ">=18.0.0" },
-    { name = "runtrack", git = "https://github.com/hmmrlabs/runtrack?rev=746d99a9f7143666e9103ff03d6821cf5c48b79d" },
+    { name = "runtrack", git = "https://github.com/hmmrlabs/runtrack?rev=1464b44605971083025e69d24cf3a7f69b9c9ac5" },
     { name = "safetensors", specifier = ">=0.5.0" },
     { name = "sentencepiece", specifier = ">=0.2.0" },
     { name = "torch", marker = "sys_platform != 'linux'", specifier = ">=2.6.0" },
@@ -1951,7 +1951,7 @@ wheels = [
 [[package]]
 name = "runtrack"
 version = "0.1.0"
-source = { git = "https://github.com/hmmrlabs/runtrack?rev=746d99a9f7143666e9103ff03d6821cf5c48b79d#746d99a9f7143666e9103ff03d6821cf5c48b79d" }
+source = { git = "https://github.com/hmmrlabs/runtrack?rev=1464b44605971083025e69d24cf3a7f69b9c9ac5#1464b44605971083025e69d24cf3a7f69b9c9ac5" }
 
 [[package]]
 name = "safetensors"
