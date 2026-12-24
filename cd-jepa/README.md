@@ -166,6 +166,9 @@ $$\mathcal{L} = \mathcal{L}_{\text{homo}} + \lambda_{\text{sig}}\,\text{SIGReg}\
 
 ---
 
+The [v5 batch stability protocol](./docs/v5-flow-stability.md) compares duplicate
+masking on and off with the same data, checkpoint, and queue.
+
 ## Experiment Tracking
 
 `train`, `train-page`, `train-flow`, and `train-llm` mirror their `step_losses.jsonl` and `metrics.jsonl` records to a [Runtrack](https://github.com/hmmrlabs/runtrack) server when `RUNTRACK_URL` is set, for example `RUNTRACK_URL=http://127.0.0.1:8765 uv run cdjepa train-flow ...`. Each run goes to project `cd-jepa`, named after its output directory, with the training config. Step records use the global step and a `step/` prefix; epoch records use the epoch number, with nested names joined by `/`. NaN, infinite, and non-numeric values stay in the JSONL files only. With `RUNTRACK_URL` unset nothing changes; with it set, an unreachable server stops the run.

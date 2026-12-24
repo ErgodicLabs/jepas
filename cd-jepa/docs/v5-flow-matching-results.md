@@ -1,5 +1,7 @@
 # CD-JEPA v5: Conditional Flow-Matching in Frozen SONAR Space
 
+See the [batch stability protocol](v5-flow-stability.md) for per-step diagnostics and the duplicate-masking ablation.
+
 This report evaluates **CD-JEPA v5** (`v5_flow_fast`), which attaches a 31M-parameter **AdaLN-Zero Rectified Flow velocity network** (`FlowVelocityNet`) to the warm-started v4 `PageContextPredictor` (28M) over the **100% frozen** v3 homomorphic vision encoder `E_V`.
 
 The goal of v5 was to test whether sampling sharp, on-manifold 1024-dimensional SONAR vectors via Rectified Flow Matching—rather than regressing a single MSE/InfoNCE point—improves human-readable dialogue decoding through Meta's frozen `SONAR_200_text_decoder`, while keeping `E_V`'s homomorphic algebra (`95.3%` manga / `97.0%` zero-shot CoMix 1-in-10 R@1) completely untouched.

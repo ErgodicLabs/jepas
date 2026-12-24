@@ -361,6 +361,7 @@ class PageContextDialogueDataset(Dataset[dict[str, Any]]):
         self.max_sib_bubbles = max_sib_bubbles
         self.seed = seed
         self.skip_image = skip_image
+        self.mixed_mode_epoch: int | None = None
 
         self.panel_rows: list[dict[str, Any]] = pq.read_table(
             processed_dir / "panels.parquet"
@@ -425,7 +426,10 @@ class PageContextDialogueDataset(Dataset[dict[str, Any]]):
             img_tensor = image_to_siglip_tensor(all_masked, self.image_size)
 
         if self.mode == "train_mixed":
-            rng = random.Random()
+            if self.mixed_mode_epoch is None:
+                rng = random.Random()
+            else:
+                rng = random.Random(f"{self.seed}:{self.mixed_mode_epoch}:{b_idx}")
             active_mode = sample_training_mode(rng)
         else:
             rng = random.Random(self.seed + b_idx)
