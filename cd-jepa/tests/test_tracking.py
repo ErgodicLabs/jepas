@@ -64,3 +64,30 @@ def test_logs_steps_epochs_and_child_records(
     assert child == [[2, 0.3]]
     runs = get(f"{server_url}/api/runs?project=cd-jepa")["runs"]
     assert [r["status"] for r in runs] == ["completed"]
+
+
+def test_runs_record_their_commit_and_command(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, server_url: str
+) -> None:
+    monkeypatch.setenv("RUNTRACK_URL", server_url)
+    monkeypatch.delenv("RUNTRACK_RUN_ID", raising=False)
+    run = tracking.start_run(Config(tmp_path / "runs" / "v5_stability.abc" / "42-masked", 1e-3))
+    assert run is not None
+    tracking.finish(run)
+
+    details = get(f"{server_url}/api/runs/{run.id}")
+    assert details["name"] == "v5_stability.abc/42-masked"
+    src = details["config"]["source"]
+    assert src["command"] and src["host"]
+    sha = tracking.git("rev-parse", "HEAD")
+    if sha:  # running from a git checkout
+        assert details["revision"].removesuffix("-dirty") == sha == src["sha"]
+        assert details["revision"].endswith("-dirty") == src["dirty"]
+        assert "@" not in src["remote"].split("//")[-1].split("/")[0]
+
+
+def test_run_name_keeps_nested_parents() -> None:
+    assert tracking.run_name(Path("cd-jepa/runs/v6_jepa_qwen3_4b")) == "v6_jepa_qwen3_4b"
+    assert tracking.run_name(Path("v4")) == "v4"
+    assert tracking.run_name(Path("/tmp/x/v9-flow")) == "v9-flow"
+    assert tracking.run_name(Path("/x/runs/v5_stability.q/42-masked")) == "v5_stability.q/42-masked"
