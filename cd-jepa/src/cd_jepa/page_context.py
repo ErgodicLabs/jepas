@@ -101,12 +101,13 @@ def run_build_page_context(
     batch_size: int = 64,
     num_workers: int = 8,
     pad_frac: float = 0.08,
+    context_subdir: str = "page_context",
 ) -> Path:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = load_checkpoint_model(checkpoint_path, device)
     panel_rows = pq.read_table(processed_dir / "panels.parquet").to_pylist()
 
-    out_dir = processed_dir / "page_context"
+    out_dir = processed_dir / context_subdir
     out_dir.mkdir(parents=True, exist_ok=True)
 
     index_rows = build_page_index_rows(panel_rows)
@@ -197,6 +198,7 @@ def run_cache_panel_patches(
     batch_size: int = 128,
     num_workers: int = 8,
     pad_frac: float = 0.08,
+    context_subdir: str = "page_context",
 ) -> Path:
     """Precompute and cache frozen masked-panel patch tokens in bfloat16 for fast predictor runs."""
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -230,7 +232,7 @@ def run_cache_panel_patches(
             chunks.append(pooled.to(dtype=torch.bfloat16).cpu())
 
     all_patches = torch.cat(chunks, dim=0).contiguous()
-    out_dir = processed_dir / "page_context"
+    out_dir = processed_dir / context_subdir
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / f"panel_patches_p{patch_pool}.safetensors"
     save_file({"patches": all_patches}, str(out_path))
@@ -350,6 +352,7 @@ class PageContextDialogueDataset(Dataset[dict[str, Any]]):
         max_sib_bubbles: int = MAX_SIB_BUBBLES,
         seed: int = 42,
         skip_image: bool = False,
+        context_subdir: str = "page_context",
     ) -> None:
         self.processed_dir = processed_dir
         self.split = split
@@ -361,6 +364,7 @@ class PageContextDialogueDataset(Dataset[dict[str, Any]]):
         self.max_sib_bubbles = max_sib_bubbles
         self.seed = seed
         self.skip_image = skip_image
+        self.context_subdir = context_subdir
 
         self.panel_rows: list[dict[str, Any]] = pq.read_table(
             processed_dir / "panels.parquet"
@@ -372,7 +376,7 @@ class PageContextDialogueDataset(Dataset[dict[str, Any]]):
             str(processed_dir / "sonar_embeddings.safetensors")
         )["embeddings"].float()
 
-        ctx_dir = processed_dir / "page_context"
+        ctx_dir = processed_dir / context_subdir
         page_index_rows = pq.read_table(ctx_dir / "page_index.parquet").to_pylist()
         self.page_index_by_panel: dict[int, dict[str, Any]] = {
             int(r["panel_idx"]): r for r in page_index_rows
@@ -447,7 +451,8 @@ class PageContextDialogueDataset(Dataset[dict[str, Any]]):
         )
 
         sonar_dim = int(self.sonar_embs.shape[1])
-        ctx_embs = torch.zeros((self.max_ctx_panels, sonar_dim), dtype=torch.float32)
+        panel_emb_dim = int(self.panel_emb_masked.shape[1])
+        ctx_embs = torch.zeros((self.max_ctx_panels, panel_emb_dim), dtype=torch.float32)
         ctx_rel_pos = torch.full((self.max_ctx_panels,), MAX_PANEL_REL_OFFSET, dtype=torch.long)
         ctx_state = torch.full((self.max_ctx_panels,), PANEL_STATE_PAD, dtype=torch.long)
         ctx_valid = torch.zeros((self.max_ctx_panels,), dtype=torch.bool)

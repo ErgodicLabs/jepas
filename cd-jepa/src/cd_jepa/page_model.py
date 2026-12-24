@@ -11,6 +11,7 @@ from cd_jepa.page_context import MAX_PANEL_REL_OFFSET, MAX_SIB_REL_OFFSET
 class PagePredictorConfig:
     vision_dim: int = 768
     sonar_dim: int = 1024
+    panel_emb_dim: int = 0
     predictor_dim: int = 512
     predictor_layers: int = 6
     predictor_heads: int = 8
@@ -42,9 +43,10 @@ class PageContextPredictor(nn.Module):
             nn.LayerNorm(config.vision_dim),
             nn.Linear(config.vision_dim, d),
         )
+        resolved_panel_dim = config.panel_emb_dim if config.panel_emb_dim > 0 else config.sonar_dim
         self.ctx_panel_proj = nn.Sequential(
-            nn.LayerNorm(config.sonar_dim),
-            nn.Linear(config.sonar_dim, d),
+            nn.LayerNorm(resolved_panel_dim),
+            nn.Linear(resolved_panel_dim, d),
             nn.GELU(),
             nn.Linear(d, d),
         )

@@ -14,11 +14,30 @@ class CDJepaConfig:
     vision_model_id: str = DEFAULT_VISION_BACKBONE
     sonar_dim: int = DEFAULT_SONAR_DIM
     visual_dim: int = 0
+    dual_pool: bool = False
     predictor_dim: int = 512
     predictor_layers: int = 4
     predictor_heads: int = 8
     dropout: float = 0.1
     sonar_scale: float = DEFAULT_SONAR_SCALE
+
+
+class PatchAttentionPool(nn.Module):
+    """Learned single-query multi-head attention pooler over ViT patch tokens."""
+
+    def __init__(self, dim: int, num_heads: int = 8) -> None:
+        super().__init__()
+        heads = num_heads if dim % num_heads == 0 else 1
+        self.norm = nn.LayerNorm(dim)
+        self.query = nn.Parameter(torch.randn(1, 1, dim) * 0.02)
+        self.attn = nn.MultiheadAttention(embed_dim=dim, num_heads=heads, batch_first=True)
+        self.out_norm = nn.LayerNorm(dim)
+
+    def forward(self, patch_tokens: torch.Tensor) -> torch.Tensor:
+        kv = self.norm(patch_tokens)
+        q = self.query.expand(patch_tokens.shape[0], -1, -1)
+        pooled, _ = self.attn(query=q, key=kv, value=kv, need_weights=False)
+        return self.out_norm(pooled.squeeze(1))
 
 
 class DialoguePredictor(nn.Module):
@@ -95,6 +114,14 @@ class CDJepaModel(nn.Module):
             resolved_vision_dim = vision_dim
 
         self.vision_dim = resolved_vision_dim
+        self.sonar_pool: PatchAttentionPool | None = (
+            PatchAttentionPool(resolved_vision_dim) if config.dual_pool else None
+        )
+        self.visual_pool: PatchAttentionPool | None = (
+            PatchAttentionPool(resolved_vision_dim)
+            if (config.dual_pool and config.visual_dim > 0)
+            else None
+        )
         self.panel_proj = nn.Sequential(
             nn.LayerNorm(resolved_vision_dim),
             nn.Linear(resolved_vision_dim, config.sonar_dim),
@@ -148,9 +175,11 @@ class CDJepaModel(nn.Module):
         outputs = self.vision_model(pixel_values=pixel_values)
         patch_tokens: torch.Tensor = outputs.last_hidden_state
         pooled: torch.Tensor = outputs.pooler_output
-        sonar_emb: torch.Tensor = self.panel_proj(pooled)
+        sonar_in = self.sonar_pool(patch_tokens) if self.sonar_pool is not None else pooled
+        sonar_emb: torch.Tensor = self.panel_proj(sonar_in)
         if self.visual_proj is not None:
-            vis_emb: torch.Tensor = self.visual_proj(pooled)
+            vis_in = self.visual_pool(patch_tokens) if self.visual_pool is not None else pooled
+            vis_emb: torch.Tensor = self.visual_proj(vis_in)
             panel_emb = torch.cat([vis_emb, sonar_emb], dim=-1)
         else:
             panel_emb = sonar_emb
