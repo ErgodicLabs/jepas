@@ -229,6 +229,7 @@ def tokenize_prompt(tokenizer: Any, text: str, device: torch.device) -> torch.Te
     return torch.tensor(ids, dtype=torch.long, device=device)
 
 
+@tracking.tracked
 def run_train_joint(cfg: JointTrainConfig) -> Path:
     seed_everything(cfg.seed)
     cfg.output_dir.mkdir(parents=True, exist_ok=True)
@@ -345,7 +346,7 @@ def run_train_joint(cfg: JointTrainConfig) -> Path:
         "trainable_params": sum(p.numel() for p in all_trainable),
     }
     (cfg.output_dir / "config.json").write_text(json.dumps(record, indent=2) + "\n")
-    run = tracking.start_run(cfg)
+    run = tracking.current_run()
 
     best_ppl = float("inf")
     best_path = cfg.output_dir / "best.pt"
@@ -510,7 +511,6 @@ def run_train_joint(cfg: JointTrainConfig) -> Path:
             context_subdir=str(context_dir),
         )
 
-    tracking.finish(run)
     return best_path
 
 
