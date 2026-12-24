@@ -1,0 +1,155 @@
+\documentclass[11pt]{article}
+\input{preamble}
+
+\title{CD-JEPA v1: Homomorphic Additive Vision-Language Embeddings in Frozen SONAR Space and Anti-Averaging Regularization}
+\author{ErgodicLabs}
+\date{CD-JEPA Technical Report Series --- Paper 1 of 6 (v1)}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We introduce \textbf{CD-JEPA} (Comic Dialogue Joint-Embedding Predictive Architecture), a multimodal JEPA formulation that aligns a trainable vision encoder $\EV$ directly inside Meta's frozen 1024-dimensional \textsc{SONAR} sentence embedding space via an additive homomorphic identity: $\EV(\Isub{S}) + \sum_{i \in S} \ES(t_i) = \EV(\Iunm)$ for arbitrary subsets $S$ of masked speech bubbles.
+To prevent collapse into a trivial text-only shortcut while preserving visual geometry, we regularize masked panel representations with scale-matched Sketched Isotropic Gaussian Regularization ($\sigreg$) and a relational visual anchor to frozen \textsc{SigLIP2-384}.
+Trained solely on three black-and-white manga shards (26,397 bubbles), algebraic subtraction $\EV(\Iunm) - \EV(\Ising{i})$ achieves \textbf{87.9\%} 1-in-10 Cloze Recall@1 on held-out manga and transfers zero-shot at \textbf{83.0\%} Recall@1 across three completely unseen public-domain color Western comic books, decoding directly to English through the frozen \textsc{SONAR} text decoder without training any decoder weights.
+For pure visual dialogue prediction $\Pphi(S_{\mathrm{all\,masked}}, z_i)$ (zero text visible), we show that pure MSE suffers from conditional mean-hedging (13.8\% R@1) and conduct a controlled three-arm anti-averaging ablation comparing \texttt{none}, \texttt{sigreg}, and symmetric in-batch \texttt{infonce}.
+Adding in-batch \texttt{infonce} ($w=0.2$) more than doubles visual prediction 1-in-10 R@1 on both held-out manga (\textbf{29.5\%}, R@5 \textbf{82.9\%}) and zero-shot Western comics (\textbf{26.5\%}, R@5 \textbf{77.4\%}) while leaving homomorphic algebra and visual representation rank intact.
+\end{abstract}
+
+\section{Introduction}
+Joint-Embedding Predictive Architectures (JEPAs)~\citep{assran2023ijepa,bardes2024vjepa} learn representations by predicting abstract target embeddings from partial context in latent space rather than reconstructing pixels or surface tokens.
+However, standard JEPA latent spaces are opaque: inspecting what a predictor believes is missing requires training a separate probe or generative decoder.
+Conversely, contrastive vision-language models align whole images and captions on a unit hypersphere, which breaks additive compositionality when multiple text elements co-occur inside a single visual scene.
+
+Comic panels provide a natural testbed for compositional multimodal prediction: each panel combines visual storytelling (character expressions, poses, action lines, layout) with discrete speech-bubble dialogue strings $t_1, \dots, t_k$ localized by bounding boxes $z_1, \dots, z_k$.
+We formulate \textbf{CD-JEPA} in the unnormalized 1024-dimensional \textsc{SONAR} sentence space~\citep{duquenne2023sonar} so that a single encoder $\EV$ and latent predictor $\Pphi$ simultaneously support:
+\begin{enumerate}
+  \item \textbf{Homomorphic algebraic recovery:} subtracting a masked panel embedding from its unmasked counterpart yields the hidden dialogue vector directly in frozen \textsc{SONAR} space, enabling zero-training English decoding.
+  \item \textbf{Pure visual JEPA prediction:} predicting the hidden dialogue embedding solely from the fully masked panel and target bubble box $z_i$.
+\end{enumerate}
+
+\section{Formulation and Architecture}
+
+\subsection{Additive Homomorphic Identity in Frozen SONAR Space}
+Let $\ES : \mathcal{T} \to \R^{1024}$ denote the frozen \textsc{SONAR-200} text encoder (\texttt{cointegrated/\allowbreak SONAR\_200\_\allowbreak text\_encoder}) paired with its matched frozen decoder (\texttt{raxtemur/\allowbreak SONAR\_200\_\allowbreak text\_decoder}).
+Embeddings are \emph{not} $L_2$-normalized prior to addition because unit vectors are not closed under summation.
+On \texttt{manga\_train}, native \textsc{SONAR} vectors have mean $L_2$ norm $0.215$ ($\mathrm{std}=0.028$) and mean per-dimension standard deviation $\sigsonar = 0.005893$.
+We perform optimization in standardized \textsc{SONAR} units $\tilde{v} = v / \sigsonar$ so coordinates are $O(1)$ for MSE, $\sigreg$, and AdamW, multiplying back by $\sigsonar$ for evaluation and decoding.
+
+Our vision encoder $\EV$ wraps \texttt{google/siglip2-base-patch16-384}~\citep{tschannen2025siglip2} ($384\times 384$ input, 576 patches, 768-dim hidden width) with a two-layer MLP projection head producing pooled panel embeddings $\tilde{e} \in \R^{1024}$.
+A box encoder maps each target bubble's 8-dimensional normalized geometry $[x_1, y_1, x_2, y_2, c_x, c_y, w, h]$ to a query token $z_i \in \R^{512}$.
+The JEPA predictor $\Pphi$ is a 4-layer cross-attention Transformer ($d=512$, 8 heads) in which $z_i$ attends over masked patch tokens $S_{\mathrm{all\,masked}}$ to predict $\hat{e}_i = \Pphi(S_{\mathrm{all\,masked}}, z_i) \in \R^{1024}$.
+
+\subsection{Collapse Prevention and Training Objective}
+Because $\EV$ appears on both sides of the homomorphic equation, an unconstrained vision encoder can collapse to an OCR-only shortcut where $\EV(\Iall) \equiv c$ (a constant) and $\EV(\Iunm) = c + \sum_j \ES(t_j)$, achieving zero homomorphic error while discarding all artwork.
+We prevent collapse and optimize visual prediction via five terms:
+\begin{equation}
+  \mathcal{L} = w_{\mathrm{homo}} \frac{\mathcal{L}_{\mathrm{homo,single}} + \mathcal{L}_{\mathrm{homo,all}}}{2}
+  + w_{\mathrm{sig}}\,\mathcal{L}_{\sigreg}(\tilde{e}_{\mathrm{all}})
+  + w_{\mathrm{vis}}\,\mathcal{L}_{\mathrm{vis}}(\tilde{e}_{\mathrm{all}}, f_{\mathrm{ref}})
+  + w_{\mathrm{pred}}\,\mathcal{L}_{\mathrm{pred}}
+  + w_{\mathrm{reg}}\,\mathcal{L}_{\mathrm{pred\_reg}},
+\end{equation}
+with $w_{\mathrm{homo}}=1.0$, $w_{\mathrm{sig}}=0.5$, $w_{\mathrm{vis}}=2.0$, and $w_{\mathrm{pred}}=1.0$:
+\begin{align}
+  \mathcal{L}_{\mathrm{homo,single}} &= \mse\!\left(\tilde{E}_V(\Ising{i}) + \tilde{E}_{\mathrm{SONAR}}(t_i),\; \tilde{E}_V(\Iunm)\right), \\
+  \mathcal{L}_{\mathrm{homo,all}} &= \mse\!\left(\tilde{E}_V(\Iall) + \sum_{j=1}^{k} \tilde{E}_{\mathrm{SONAR}}(t_j),\; \tilde{E}_V(\Iunm)\right), \\
+  \mathcal{L}_{\mathrm{vis}} &= \mse\!\left(\cossim(\tilde{e}_{\mathrm{all}}),\; \cossim(f_{\mathrm{ref}})\right), \\
+  \mathcal{L}_{\mathrm{pred}} &= \mse\!\left(\tilde{\Pphi}(S_{\mathrm{all}}, z_i),\; \tilde{E}_{\mathrm{SONAR}}(t_i)\right).
+\end{align}
+Here $\mathcal{L}_{\sigreg}$ is Sketched Isotropic Gaussian Regularization~\citep{balestriero2025lejepa} evaluated via the Epps--Pulley characteristic-function test across 256 random unit projections and 17 knots on $[0, 3]$, and $f_{\mathrm{ref}}$ are cached frozen pretrained \textsc{SigLIP2-384} features on $\Iall$.
+
+\subsection{Anti-Averaging Predictor Regularization Ablation}
+Under visual ambiguity, pure MSE converges to the conditional expectation $\E[\ES(t_i) \mid \Iall, z_i]$, shrinking predicted norms toward the corpus centroid.
+Starting from an identical Epoch~1 frozen-backbone warmup checkpoint (\texttt{v1\_baseline}), we ablate three predictor regularizers during 2 epochs of joint fine-tuning:
+\begin{itemize}
+  \item \texttt{none} ($w_{\mathrm{reg}}=0$): pure MSE baseline.
+  \item \texttt{sigreg} ($w_{\mathrm{reg}}=0.5$): $\sigreg$ applied directly to predicted dialogue vectors $\hat{e}_i$.
+  \item \texttt{infonce} ($w_{\mathrm{reg}}=0.2$, $\tau=0.07$): symmetric in-batch $\infonce$~\citep{oord2018cpc} over $B=32$ pairs (chance loss $\ln 32 \approx 3.466$ nats), penalizing generic mean predictions against $B-1$ batch negatives.
+\end{itemize}
+
+\section{Experimental Setup}
+\paragraph{Data and Splits.}
+In-domain training and evaluation come from \texttt{manga-magi-pages}~\citep{sachdeva2024magi} (3 training shards: 26,397 bubbles across 12,766 panels; held-out shard \texttt{train-00003} split contiguously 50/50 into \texttt{manga\_val} with 4,518 bubbles and \texttt{manga\_test} with 4,125 bubbles).
+Zero-shot cross-domain evaluation uses 5 complete public-domain color Western comic books from \texttt{comix-v0\_1-\allowbreak pages-tiny}~\citep{vivoli2024comix} (\texttt{comix\_val}: 2 books, 395 bubbles; \texttt{comix\_test}: 3 books, 922 bubbles), transcribed once with \texttt{Qwen2.5-VL-3B-Instruct}.
+Masked bubbles are white-filled with 8\% padding on each side to eliminate edge-letter leakage.
+
+\paragraph{Evaluation Protocol.}
+We construct deterministic 1-in-10 and 1-in-50 Dialogue Cloze splits (\texttt{seed=42}) excluding same-page bubbles and exact duplicate OCR strings.
+A constant training-centroid baseline sits strictly at random chance (1-in-10 R@1: $0.091$--$0.107$; 1-in-50 R@1: $0.018$--$0.020$).
+Collapse is monitored via effective rank of mean-centered $\EV(\Iall)$ and Pearson correlation between off-diagonal pairwise cosines of $\EV(\Iall)$ and frozen \textsc{SigLIP2-384} (\texttt{visual\_anchor\_corr}).
+For qualitative decoding, predicted and subtracted vectors are norm-matched to $0.215$ and decoded by frozen \textsc{SONAR-200} with \texttt{no\_repeat\_ngram\_size=3} and \texttt{repetition\_penalty=1.15}.
+
+\paragraph{Optimization.}
+All runs use \texttt{bfloat16}, \texttt{batch\_size=32}, AdamW ($\mathrm{wd}=10^{-2}$), cosine decay, $\mathrm{lr}_{\mathrm{head}}=3\times 10^{-4}$, and $\mathrm{lr}_{\mathrm{backbone}}=10^{-5}$ during Epochs~2--3 (1 frozen warmup + 2 joint epochs).
+
+\section{Results}
+Figure~\ref{fig:v1_curves} and Table~\ref{tab:v1_results} report the controlled three-arm ablation across all four frozen splits, complemented by the held-out bar summary (Figure~\ref{fig:v1_bars}) and norm-matched \textsc{SONAR} decodes (Figure~\ref{fig:v1_qual}).
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{../assets/v1_ablation_loss_curves.png}
+  \caption{Three-arm anti-averaging ablation across shared Epoch~1 warmup and Epochs~2--3 joint fine-tuning. Homomorphic and visual-anchor losses converge identically across arms, while \texttt{infonce} drops cleanly below chance ($\ln 32 = 3.47$) and more than doubles validation visual prediction R@1.}
+  \label{fig:v1_curves}
+\end{figure}
+
+\begin{table}[t]
+  \centering
+  \caption{CD-JEPA v1 held-out 4-split evaluation comparing pure MSE (\texttt{none}), \texttt{sigreg} ($w=0.5$), and in-batch \texttt{infonce} ($w=0.2$) after 1 warmup + 2 joint epochs.}
+  \label{tab:v1_results}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{llcccccc}
+    \toprule
+    Split & Regime & HOMO 1-in-10 & HOMO 1-in-50 & PRED 1-in-10 & PRED R@5 & PRED 1-in-50 & Eff.\ Rank / Vis.\ Corr \\
+    \midrule
+    \texttt{manga\_val} (4,518)
+      & \texttt{none} & \textbf{0.899} & \textbf{0.777} & 0.142 & 0.608 & 0.036 & 78.8 / 0.638 \\
+      & \texttt{sigreg} & 0.895 & 0.769 & 0.202 & 0.729 & 0.056 & --- \\
+      & \texttt{infonce} & 0.890 & 0.763 & \textbf{0.316} & \textbf{0.838} & \textbf{0.103} & 75.9 / 0.645 \\
+    \midrule
+    \texttt{manga\_test} (4,125)
+      & \texttt{none} & \textbf{0.879} & \textbf{0.743} & 0.138 & 0.597 & 0.032 & 79.6 / 0.729 \\
+      & \texttt{sigreg} & 0.873 & 0.733 & 0.185 & 0.714 & 0.046 & 76.1 / 0.701 \\
+      & \texttt{infonce} & 0.871 & 0.728 & \textbf{0.295} & \textbf{0.829} & \textbf{0.089} & 75.5 / 0.695 \\
+    \midrule
+    \texttt{comix\_val} (395, 0-shot)
+      & \texttt{none} & 0.825 & \textbf{0.570} & 0.116 & 0.572 & 0.020 & 79.0 / 0.532 \\
+      & \texttt{sigreg} & 0.830 & 0.554 & 0.241 & 0.744 & 0.061 & --- \\
+      & \texttt{infonce} & \textbf{0.833} & 0.552 & \textbf{0.266} & \textbf{0.772} & \textbf{0.086} & 79.3 / 0.566 \\
+    \midrule
+    \texttt{comix\_test} (922, 0-shot)
+      & \texttt{none} & 0.830 & \textbf{0.602} & 0.124 & 0.591 & 0.022 & 102.4 / 0.616 \\
+      & \texttt{sigreg} & 0.822 & 0.578 & 0.206 & 0.728 & 0.039 & 100.7 / 0.615 \\
+      & \texttt{infonce} & \textbf{0.831} & 0.588 & \textbf{0.265} & \textbf{0.774} & \textbf{0.056} & 105.4 / 0.612 \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.95\textwidth]{../assets/v1_ablation_comparison.png}
+  \caption{Held-out test comparison across all three v1 regularization regimes on \texttt{manga\_test} and zero-shot \texttt{comix\_test}.}
+  \label{fig:v1_bars}
+\end{figure}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth,height=0.84\textheight,keepaspectratio]{../assets/v1_infonce_eval_qualitative.png}
+  \caption{Qualitative norm-matched \textsc{SONAR} decodes for \texttt{v1\_infonce} showing homomorphic subtraction (\texttt{HOMO DEC}) and pure visual prediction (\texttt{PRED DEC}) without any decoder training.}
+  \label{fig:v1_qual}
+\end{figure}
+
+\paragraph{Key Findings.}
+\begin{enumerate}
+  \item \textbf{Zero-shot homomorphic algebra holds across visual domains.} Despite training strictly on B\&W manga, $\EV(\Iunm) - \EV(\Ising{i})$ achieves 87.1--87.9\% 1-in-10 R@1 on \texttt{manga\_test} and 83.0--83.1\% on unseen color Western comics (\texttt{comix\_test}), while maintaining effective rank 75.5--105.4 and visual anchor correlation 0.612--0.729.
+  \item \textbf{Lower predictor MSE does not mean better prediction.} Pure MSE (\texttt{none}) attains the lowest training MSE ($0.967$ vs.\ $1.006$ for \texttt{infonce}) by hedging toward the mean dialogue vector, yielding only 13.8\% R@1 and repetitive generic decodes.
+  \item \textbf{Consistent ranking $\texttt{infonce} > \texttt{sigreg} > \texttt{none}$ on every split.} In-batch \texttt{infonce} raises pure visual 1-in-10 R@1 to 29.5\% (\texttt{manga\_test}, nearly $3\times$ chance) and 26.5\% (\texttt{comix\_test}) without degrading homomorphic retrieval or visual rank.
+\end{enumerate}
+
+\section{Limitations and Transition to v2}
+At 3 total epochs, both homomorphic losses (\texttt{homo\_single}=0.762) and in-batch \texttt{infonce} ($2.815$) are still falling rapidly, indicating substantial undertraining.
+In Paper~2 (v2), we extend joint \texttt{infonce} training to 7 cumulative epochs and diagnose where 3-shard training begins to saturate.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+\end{document}

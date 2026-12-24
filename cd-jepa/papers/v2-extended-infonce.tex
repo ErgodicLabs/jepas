@@ -1,0 +1,99 @@
+\documentclass[11pt]{article}
+\input{preamble}
+
+\title{CD-JEPA v2: Extended Joint InfoNCE Training and Diagnosis of the Small-Corpus Generalization Frontier}
+\author{ErgodicLabs}
+\date{CD-JEPA Technical Report Series --- Paper 2 of 6 (v2)}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+In Paper~1 (v1), three-epoch training established that symmetric in-batch \texttt{infonce} ($w=0.2$) preserves homomorphic subtraction in frozen \textsc{SONAR} space while more than doubling pure visual dialogue prediction Recall@1.
+Here we evaluate \textbf{CD-JEPA v2} (\texttt{v2\_infonce\_extended}), extending joint unfrozen fine-tuning for four additional epochs (7 cumulative epochs on the 3-shard \texttt{manga\_train} split).
+Homomorphic subtraction improves dramatically on every split: \texttt{manga\_test} 1-in-10 R@1 rises from $87.1\% \to \mathbf{91.7\%}$ (1-in-50: $72.8\% \to \mathbf{82.8\%}$) and zero-shot color Western comics (\texttt{comix\_test}) rise from $83.1\% \to \mathbf{90.0\%}$ (1-in-50: $58.8\% \to \mathbf{73.3\%}$), while masked visual effective rank increases to $96.2$ (\texttt{manga\_test}) and $110.1$ (\texttt{comix\_test}).
+In contrast, pure visual dialogue prediction improves in-domain (\texttt{manga\_test} 1-in-10 R@1 $29.5\% \to \mathbf{32.4\%}$) but plateaus zero-shot on \texttt{comix\_test} ($26.5\% \to 24.4\%$) as training \texttt{infonce} falls to $2.081$.
+These results separate the scaling regimes of the homomorphic encoder and the visual predictor and directly motivate the 4.3$\times$ data scale-up, duplicate-aware \texttt{infonce}, and overlapping-box masking upgrades introduced in v3.
+\end{abstract}
+
+\section{Introduction}
+At the end of v1 (3 cumulative epochs: 1 frozen warmup + 2 joint epochs), homomorphic single-bubble loss (\texttt{homo\_single}=0.762) and in-batch \texttt{infonce} (\texttt{pred\_reg}=2.815) had not converged.
+CD-JEPA v2 tests how far the exact same 3-shard dataset (26,397 training bubbles) can push both algebraic homomorphic recovery and pure visual dialogue prediction when joint optimization is extended from 3 to 7 cumulative epochs with a decayed learning-rate schedule.
+
+\section{Experimental Setup}
+We initialize \texttt{v2\_infonce\_extended} from \texttt{v1\_infonce/best.pt} (Epoch~3) and train for 4 additional unfrozen joint epochs (cumulative Epochs~4--7) on the identical 3-shard \texttt{manga\_train} dataset with \texttt{batch\_size=32}, $\mathrm{lr}_{\mathrm{head}}=1.5\times 10^{-4}$, $\mathrm{lr}_{\mathrm{backbone}}=5\times 10^{-6}$, cosine decay, and identical loss weights ($w_{\mathrm{homo}}=1.0$, $w_{\mathrm{sig}}=0.5$, $w_{\mathrm{vis}}=2.0$, $w_{\mathrm{pred}}=1.0$, $w_{\mathrm{reg}}=0.2$).
+All four evaluation splits (\texttt{manga\_val}, \texttt{manga\_test}, zero-shot \texttt{comix\_val}, zero-shot \texttt{comix\_test}) and deterministic Cloze distractor banks remain frozen from v1.
+
+\section{Results}
+Figure~\ref{fig:v2_curves} and Table~\ref{tab:v2_prog} trace training and validation trajectories across Epochs~3--7, while Table~\ref{tab:v2_final}, Figure~\ref{fig:v2_cmp}, and Figure~\ref{fig:v2_qual} summarize final four-split evaluation of \texttt{v2\_infonce\_extended/best.pt}.
+Across all four splits, extended joint fine-tuning yields large gains in homomorphic subtraction (reaching $91.7\%$ on \texttt{manga\_test} and $90.0\%$ zero-shot on \texttt{comix\_test}) alongside higher visual effective rank, whereas pure visual dialogue prediction improves in-domain ($32.4\%$) and plateaus zero-shot ($24.4\%$).
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{../assets/v2_training_curves.png}
+  \caption{Seven-epoch training loss and validation progression from Epoch~0 (untrained) through Epoch~1 warmup, Epochs~2--3 (\texttt{v1\_infonce}), and Epochs~4--7 (\texttt{v2\_infonce\_extended}).}
+  \label{fig:v2_curves}
+\end{figure}
+
+\begin{table}[t]
+  \centering
+  \caption{Epoch-by-epoch validation progression across extended joint training (Epochs~3--7).}
+  \label{tab:v2_prog}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{ccccccccc}
+    \toprule
+    Epoch & Train Total & \texttt{homo\_single} & \texttt{infonce} & \texttt{manga\_val} HOMO (10/50) & \texttt{manga\_val} PRED (R@1/R@5) & \texttt{comix\_val} HOMO & \texttt{comix\_val} PRED (R@1/R@5) \\
+    \midrule
+    3 (\texttt{v1}) & 3.002 & 0.762 & 2.815 & 0.890 / 0.763 & 0.316 / 0.838 & 0.833 & 0.266 / 0.772 \\
+    4 & 2.901 & 0.740 & 2.675 & 0.925 / 0.840 & 0.308 / 0.838 & 0.884 & \textbf{0.276} / 0.770 \\
+    5 & 2.763 & 0.709 & 2.512 & 0.934 / 0.856 & 0.322 / 0.829 & \textbf{0.909} & 0.258 / 0.767 \\
+    6 & 2.653 & 0.691 & 2.306 & 0.939 / 0.867 & \textbf{0.344} / \textbf{0.858} & 0.901 & \textbf{0.276} / 0.754 \\
+    7 & \textbf{2.571} & \textbf{0.682} & \textbf{2.081} & \textbf{0.943} / \textbf{0.871} & 0.343 / 0.847 & \textbf{0.909} & 0.261 / 0.762 \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\begin{table}[t]
+  \centering
+  \caption{Final 4-split evaluation of \texttt{v2\_infonce\_extended/best.pt} vs.\ \texttt{v1\_infonce}.}
+  \label{tab:v2_final}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{lccccccc}
+    \toprule
+    Split & HOMO 1-in-10 & HOMO 1-in-50 & Single / Multi Cos & PRED 1-in-10 & PRED R@5 & PRED 1-in-50 & Eff.\ Rank / Vis.\ Corr \\
+    \midrule
+    \texttt{manga\_val} & \textbf{0.943} & \textbf{0.871} & 0.673 / 0.757 & \textbf{0.343} & \textbf{0.847} & \textbf{0.118} & 85.3 / 0.661 \\
+    \texttt{manga\_test} & \textbf{0.917} & \textbf{0.828} & 0.653 / 0.760 & \textbf{0.324} & \textbf{0.846} & \textbf{0.108} & 96.2 / 0.717 \\
+    \texttt{comix\_val} (0-shot) & \textbf{0.909} & \textbf{0.754} & 0.483 / 0.558 & 0.261 & 0.762 & \textbf{0.089} & 85.4 / 0.524 \\
+    \texttt{comix\_test} (0-shot) & \textbf{0.900} & \textbf{0.733} & 0.537 / 0.617 & 0.244 & \textbf{0.778} & \textbf{0.059} & 110.1 / 0.612 \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.95\textwidth]{../assets/v2_extended_comparison.png}
+  \caption{Four-way comparison across the three 3-epoch v1 arms and 7-epoch \texttt{v2\_infonce\_extended}.}
+  \label{fig:v2_cmp}
+\end{figure}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth,height=0.84\textheight,keepaspectratio]{../assets/v2_infonce_eval_qualitative.png}
+  \caption{Qualitative norm-matched \textsc{SONAR} decodes for \texttt{v2\_infonce\_extended}.}
+  \label{fig:v2_qual}
+\end{figure}
+
+\section{Diagnostic Takeaways and Motivation for v3}
+Comparing Table~\ref{tab:v2_prog} and Table~\ref{tab:v2_final} exposes two distinct optimization regimes:
+\begin{enumerate}
+  \item \textbf{Homomorphic alignment continues scaling smoothly with zero overfitting.} Between Epochs~3 and~7, zero-shot \texttt{comix\_test} 1-in-50 homomorphic R@1 jumps by $+14.5$ pp ($58.8\% \to 73.3\%$) and 1-in-10 R@1 reaches $90.0\%$, while masked visual effective rank rises ($75.5 \to 96.2$ on manga; $105.4 \to 110.1$ on CoMix).
+  \item \textbf{Visual dialogue prediction is data-limited on 3 shards.} While training \texttt{infonce} drops from $2.815 \to 2.081$, \texttt{manga\_val} PRED R@1 saturates around $34.3\%$ and zero-shot \texttt{comix\_test} R@1 dips slightly ($26.5\% \to 24.4\%$).
+  Moreover, inspecting batch spikes reveals two data-pipeline issues: frequent short manga exclamations (\emph{``What?!''}, \emph{``Huh?''}) collide as false negatives inside naive in-batch \texttt{infonce}, and occasional unassigned/adjacent text boxes overlapping a panel crop leak visible edge letters into $\Iall$.
+\end{enumerate}
+
+These diagnostics directly define CD-JEPA v3 (Paper~3): scaling \texttt{manga\_train} $4.32\times$ to all 13 shards, introducing duplicate-aware \texttt{infonce}, masking all overlapping text boxes ($\ge 30\%$ containment), and adding strict Euclidean $L_2$ Cloze alongside cosine Cloze.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+\end{document}

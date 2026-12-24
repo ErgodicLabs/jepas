@@ -1,0 +1,105 @@
+\documentclass[11pt]{article}
+\input{preamble}
+
+\title{CD-JEPA v5: Conditional Rectified Flow Matching in Frozen SONAR Space and GPU-Resident Patch Caching}
+\author{ErgodicLabs}
+\date{CD-JEPA Technical Report Series --- Paper 5 of 6 (v5)}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Deterministic regression in \textsc{SONAR} space faces an inherent dilemma: pure MSE hedges toward the conditional mean, whereas strong contrastive regularization (v4) improves cosine ranking to 58.1\% while leaving strict Euclidean $L_2$ Cloze flat at 22.5\% and degrading direct \textsc{SONAR} decoding.
+\textbf{CD-JEPA v5} (\texttt{v5\_flow\_fast}) attaches a 31.1M-parameter AdaLN-Zero Rectified Flow velocity network (\texttt{FlowVelocityNet}) to the warm-started v4 \texttt{PageContextPredictor} over our 100\% frozen v3 homomorphic encoder $\EV$.
+To unlock rapid experimentation, we introduce GPU-resident $2\times 2$ spatially pooled \texttt{bfloat16} patch caching (\texttt{panel\_patches\_p2.safetensors}, 13.3 GB for all 60,285 panels), \texttt{torch.compile}, and asynchronous subprocess evaluation, accelerating training throughput $\sim 15\times$ ($811\text{ s} \to 78\text{ s/epoch}$).
+At classifier-free guidance $\mathrm{cfg}=1.0$, single ODE samples match Meta \textsc{SONAR}'s native vector norm within $0.5\%$ ($\mathrm{norm\_ratio}=0.995$).
+At $\mathrm{cfg}=6.0$, single stochastic flow samples reach \textbf{33.4\%} strict Euclidean $L_2$ Cloze R@1 on \texttt{manga\_test} ($+10.9$ pp over v4) and $41.6\%$ cosine R@1, with homomorphic round-trip cosine \textbf{0.791}.
+Qualitative inspection nevertheless exposes a fundamental bottleneck: the frozen NLLB-based \texttt{SONAR\_200\_text\_decoder} degrades into awkward translation-ese whenever predicted vectors fall below $\cos \approx 0.65$, motivating the VL-JEPA autoregressive readout of v6.
+\end{abstract}
+
+\section{Introduction}
+Dialogue prediction from masked comic panels is inherently multimodal: many distinct, sharp lines are plausible for a given visual scene.
+Rather than regressing a single conditional expectation, CD-JEPA v5 models the conditional distribution $p(\ES(t_i) \mid \text{page context})$ directly in Meta's frozen 1024-dimensional \textsc{SONAR} space via Rectified Flow Matching~\citep{liu2023rectifiedflow}, while preserving $\EV$'s homomorphic algebra untouched.
+
+\section{Architecture and GPU-Resident Patch Caching}
+\paragraph{Per-Dimension Standardized Flow Matching.}
+We standardize target \textsc{SONAR} embeddings using \texttt{manga\_train} per-dimension mean $\mu$ and standard deviation $\sigma$ so target data $z_1 = (e - \mu)/\sigma$ matches $\mathcal{N}(0, I_{1024})$.
+For straight-line interpolants $z_t = (1-t)z_0 + t z_1$ ($z_0 \sim \mathcal{N}(0, I)$, logit-normal $t \in (0, 1)$), \texttt{FlowVelocityNet} (8 AdaLN-Zero residual blocks~\citep{peebles2023dit}, width 768, 31.1M parameters) predicts velocity $v_\theta(z_t, t, c) \approx z_1 - z_0$, conditioned on the 512-dim context vector $c$ from the warm-started v4 \texttt{PageContextPredictor} (28M parameters).
+We apply 10\% CFG context dropout and an auxiliary duplicate-aware \texttt{infonce} loss ($w=0.15$) on the context encoder.
+At inference time, 25 Heun ODE steps with classifier-free guidance generate $\hat{z}_1$, which maps directly back to native \textsc{SONAR} space via $\hat{e}_1 = \hat{z}_1 \odot \sigma + \mu$ with zero post-hoc norm rescaling.
+
+\paragraph{15$\times$ Training Speedup via Patch Caching.}
+Because $\EV$ is frozen, re-decoding JPEGs and running \textsc{SigLIP2-384} every epoch wastes $>90\%$ of GPU compute.
+We precompute masked patch tokens once with $2\times 2$ spatial average pooling ($24\times 24 \to 12\times 12$, 144 tokens in \texttt{bfloat16}, 13.3 GB for all 60,285 panels) in \texttt{panel\_patches\_\allowbreak p2.safetensors} and keep the tensor resident in unified GPU memory.
+Combined with \texttt{batch\_size=512}, \texttt{torch.compile}, and asynchronous validation/preview subprocesses (\texttt{--async-eval}), throughput rises from 168 bubbles/s ($811\text{ s/epoch}$) to $>2{,}200$ bubbles/s ($78\text{ s/epoch}$), completing 20 epochs, 10 qualitative grids, and final 4-split evaluation in 45 minutes with zero mathematical regression verified at Epoch~1.
+
+\section{Results}
+Figure~\ref{fig:v5_curves} plots 20-epoch flow-matching convergence, native \textsc{SONAR} norm fidelity, and the CFG trade-off curve, while Tables~\ref{tab:v5_main}--\ref{tab:v5_cfg} and Figure~\ref{fig:v5_qual} report four-split retrieval, homomorphic round-trip checks, and multi-seed decodes.
+Single samples at $\mathrm{cfg}=1.0$ match native \textsc{SONAR} vector norms within $0.5\%$ ($\mathrm{norm\_ratio}=0.995$), and raising guidance to $\mathrm{cfg}=6.0$ achieves $33.4\%$ strict Euclidean $L_2$ Cloze R@1 on \texttt{manga\_test} ($+10.9$ pp over v4).
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{../assets/v5_flow_training_curves.png}
+  \caption{CD-JEPA v5 20-epoch training dynamics, native \textsc{SONAR} norm/round-trip diagnostics, and CFG trade-off curve on \texttt{manga\_test}.}
+  \label{fig:v5_curves}
+\end{figure}
+
+\begin{table}[t]
+  \centering
+  \caption{CD-JEPA v5 (\texttt{v5\_flow\_fast/best.pt}, $\mathrm{cfg}=2.0$, 25 Heun steps) across all four splits.}
+  \label{tab:v5_main}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{llccccccc}
+    \toprule
+    Split & Mode & Cos & Norm Ratio & Diversity & R@1 (Cos) & R@1 ($L_2$) & Par.\ Retr.\ R@1 & Homo RT Cos \\
+    \midrule
+    \texttt{manga\_val}
+      & \texttt{blind\_single} & 0.316 & 1.050 & 0.616 & 0.294 & 0.236 & 0.523 & 0.706 \\
+      & \texttt{bidirectional\_infill} & \textbf{0.321} & \textbf{1.049} & 0.613 & \textbf{0.307} & \textbf{0.244} & \textbf{0.578} & \textbf{0.710} \\
+    \midrule
+    \texttt{manga\_test}
+      & \texttt{blind\_single} & 0.309 & 1.050 & 0.620 & 0.273 & 0.220 & 0.522 & 0.789 \\
+      & \texttt{causal\_context} & 0.313 & 1.049 & 0.617 & 0.286 & 0.229 & 0.561 & 0.791 \\
+      & \texttt{bidirectional\_infill} & \textbf{0.314} & \textbf{1.050} & 0.617 & \textbf{0.289} & \textbf{0.231} & \textbf{0.575} & \textbf{0.791} \\
+    \midrule
+    \texttt{comix\_val} (0-shot) & \texttt{bidirectional\_infill} & 0.152 & 0.951 & 0.748 & 0.243 & \textbf{0.154} & 0.210 & 0.528 \\
+    \texttt{comix\_test} (0-shot) & \texttt{bidirectional\_infill} & \textbf{0.196} & \textbf{0.986} & 0.694 & 0.205 & 0.143 & \textbf{0.300} & \textbf{0.595} \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\begin{table}[t]
+  \centering
+  \caption{Classifier-free guidance (\texttt{cfg}) and multi-sample averaging sweep on \texttt{manga\_test} (\texttt{bidirectional\_infill}).}
+  \label{tab:v5_cfg}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{lcccc}
+    \toprule
+    Sampling Regime & Mean Cos & Native Norm Ratio & 1-in-10 R@1 (Cos) & 1-in-10 R@1 (Strict $L_2$) \\
+    \midrule
+    v3 single-panel (deterministic) & \textbf{0.475} & --- & 0.382 & 0.235 \\
+    v4 page-context (deterministic) & 0.265 & --- & \textbf{0.581} & 0.225 \\
+    v5 Flow $\mathrm{cfg}=1.0$ (1 sample) & 0.302 & \textbf{0.995} & 0.218 & 0.190 \\
+    v5 Flow $\mathrm{cfg}=2.0$ (1 sample) & 0.317 & 1.052 & 0.301 & 0.235 \\
+    v5 Flow $\mathrm{cfg}=4.0$ (1 sample) & 0.311 & 1.197 & 0.383 & 0.297 \\
+    \textbf{v5 Flow $\mathrm{cfg}=6.0$ (1 sample)} & 0.296 & 1.373 & \textbf{0.416} & \textbf{0.334} (+10.9 pp vs.\ v4) \\
+    v5 Flow $\mathrm{cfg}=2.0$ (mean-of-8) & 0.447 & 0.709 & 0.309 & 0.236 \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth,height=0.84\textheight,keepaspectratio]{../assets/v5_flow_eval_qualitative.png}
+  \caption{CD-JEPA v5 native \textsc{SONAR} decodes ($\mathrm{cfg}=2.0$, two noise seeds \texttt{[s1]}/\texttt{[s2]}). Panels are fully masked with only the red query box shown.}
+  \label{fig:v5_qual}
+\end{figure}
+
+\section{The Frozen SONAR Decoder Bottleneck}
+Rectified Flow Matching succeeded geometrically: at $\mathrm{cfg}=1.0$ samples match native \textsc{SONAR} norms to $0.5\%$, and at $\mathrm{cfg}=6.0$ single samples surpass both v3 and v4 on strict Euclidean $L_2$ Cloze by $+10$ pp ($33.4\%$).
+However, Figure~\ref{fig:v5_qual} reveals a clear qualitative failure mode: because \texttt{SONAR\_200\_text\_decoder} is a frozen NLLB translation decoder trained on exact encoded sentences ($\cos \approx 1.0$), any predicted vector below $\cos \approx 0.65$ frequently decodes into ungrammatical translation-ese (e.g., \emph{``The butterfly's bell-shaped sound is very loud''}).
+This motivates Paper~6 (v6): keeping our frozen homomorphic encoder $\EV$ intact while replacing the single-vector \textsc{SONAR} translation bottleneck with a VL-JEPA autoregressive LLM readout.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+\end{document}

@@ -1,0 +1,101 @@
+\documentclass[11pt]{article}
+\input{preamble}
+
+\title{CD-JEPA v3: Scaling Homomorphic Vision-Language Alignment to 13 Shards with Duplicate-Aware InfoNCE and Strict $L_2$ Evaluation}
+\author{ErgodicLabs}
+\date{CD-JEPA Technical Report Series --- Paper 3 of 6 (v3)}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Building on the 3-shard generalization diagnostics from v2, \textbf{CD-JEPA v3} scales training data $4.32\times$ to all 13 \texttt{manga-magi-pages} training shards (114,014 bubbles across 55,332 panels) while keeping the validation and test splits (\texttt{manga\_val}, \texttt{manga\_test}, and 5 unseen public-domain Western comic books) strictly frozen.
+We introduce four training and evaluation upgrades: (i)~doubled batch size (\texttt{batch\_size=64}, 63 in-batch negatives), (ii)~duplicate-aware \texttt{infonce} masking off-diagonal pairs sharing normalized dialogue strings to $-\infty$, (iii)~overlapping text-box masking ($\ge 30\%$ containment) to eliminate edge-text leakage, and (iv)~strict Euclidean $L_2$ Cloze retrieval alongside cosine Cloze to audit vector magnitude fidelity in unnormalized \textsc{SONAR} space.
+After 3 scaled epochs (cumulative Epochs~8--10), homomorphic subtraction reaches \textbf{95.3\%} 1-in-10 R@1 (\textbf{91.0\%} 1-in-50; \textbf{78.7\%} strict $L_2$) on \texttt{manga\_test} and transfers zero-shot at \textbf{97.0\%} 1-in-10 R@1 (\textbf{90.5\%} 1-in-50, $+17.2$ pp over v2) on unseen color Western comics (\texttt{comix\_test}).
+Single-panel visual prediction rises to \textbf{38.2\%} 1-in-10 R@1 (\textbf{88.8\%} R@5, \textbf{14.4\%} 1-in-50) on \texttt{manga\_test} and \textbf{26.7\%} (\textbf{80.8\%} R@5) on \texttt{comix\_test}, while visual anchor correlation improves to \textbf{0.754}.
+\end{abstract}
+
+\section{Introduction}
+Paper~2 (v2) showed that extending 3-shard training to 7 epochs lifted homomorphic retrieval to 90--91.7\%, but single-panel visual dialogue prediction began to saturate on 26,397 bubbles.
+CD-JEPA v3 tests the effect of $4.32\times$ dataset scale combined with cleaner contrastive supervision and stricter geometric evaluation.
+
+\section{Scaling and Methodological Upgrades}
+\begin{enumerate}
+  \item \textbf{4.32$\times$ Training Scale (\texttt{processed\_v3}):} We ingest all 13 \texttt{manga-magi-pages}~\citep{sachdeva2024magi} training shards (\texttt{train-00000}--\texttt{00002}, \texttt{00004}--\texttt{00013}), expanding \texttt{manga\_train} from 26,397 to \textbf{114,014} dialogue bubbles (60,285 total panels across all splits) while holding \texttt{train-00003} and the 5 \texttt{comix}~\citep{vivoli2024comix} books identical to v1--v2.
+  \item \textbf{Duplicate-Aware \texttt{infonce}:} Short exclamations frequently collide inside a batch of $B=64$. We normalize every dialogue string (lowercase, punctuation stripped) to an integer group ID $g_i$ and mask off-diagonal entries with $g_i = g_j$ ($i \neq j$) to $-\infty$ prior to softmax cross-entropy, eliminating false-negative gradients.
+  \item \textbf{Overlapping Text-Box Masking:} During panel preparation, any detected text box overlapping a cropped panel with $\ge 30\%$ containment is added to \texttt{all\_text\_boxes}, preventing stray lettering at panel borders from leaking into $\Iall$.
+  \item \textbf{Strict Euclidean $L_2$ Cloze Evaluation:} Because our homomorphic objective optimizes Euclidean MSE in unnormalized \textsc{SONAR} space, ranking Cloze candidates by cosine similarity alone ignores vector norm calibration. We therefore report both cosine Cloze and strict Euclidean $L_2$ Cloze ($\arg\min_c \|\hat{v} - e_c\|_2$).
+\end{enumerate}
+
+\section{Training Protocol}
+Initialized from \texttt{v2\_infonce\_extended/\allowbreak best.pt} (Epoch~7), we train for 1 epoch (\texttt{v3\_scaled\_infonce}, $\mathrm{lr}_{\mathrm{head}}=1.5\times 10^{-4}$, $\mathrm{lr}_{\mathrm{backbone}}=8\times 10^{-6}$) followed by 2 additional epochs (\texttt{v3\_scaled\_\allowbreak infonce\_ep2\_3}, $\mathrm{lr}_{\mathrm{head}}=1.0\times 10^{-4}$, $\mathrm{lr}_{\mathrm{backbone}}=5\times 10^{-6}$), all with \texttt{batch\_size=64}, duplicate-aware \texttt{infonce} ($w=0.2$), and identical homomorphic/SIGReg/visual-anchor weights ($w_{\mathrm{homo}}=1.0$, $w_{\mathrm{sig}}=0.5$, $w_{\mathrm{vis}}=2.0$).
+
+\section{Results}
+Figure~\ref{fig:v3_curves} traces the full 10-epoch progression across v1, v2, and 13-shard v3, while Tables~\ref{tab:v3_homo}--\ref{tab:v3_pred} and Figures~\ref{fig:v3_scale}--\ref{fig:v3_qual} report final four-split cosine and strict Euclidean $L_2$ Cloze evaluations alongside qualitative decodes.
+Scaling training data $4.32\times$ lifts homomorphic 1-in-10 R@1 to $95.3\%$ on \texttt{manga\_test} ($91.0\%$ 1-in-50; $78.7\%$ strict $L_2$) and $97.0\%$ zero-shot on \texttt{comix\_test}, while single-panel visual prediction climbs to $38.2\%$ on \texttt{manga\_test} and $26.7\%$ on \texttt{comix\_test}.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{../assets/v3_training_curves.png}
+  \caption{Ten-epoch training trajectory spanning v1 (Epochs~1--3), v2 (Epochs~4--7), and 13-shard scaled v3 (Epochs~8--10).}
+  \label{fig:v3_curves}
+\end{figure}
+
+\begin{table}[t]
+  \centering
+  \caption{CD-JEPA v3 (\texttt{v3\_scaled\_infonce\_ep2\_3/best.pt}) homomorphic subtraction across all four frozen splits, reporting both cosine and strict Euclidean $L_2$ Cloze.}
+  \label{tab:v3_homo}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{lccccccc}
+    \toprule
+    Split (Bubbles) & Cos 1-in-10 & \textbf{$L_2$ 1-in-10} & Cos 1-in-50 & \textbf{$L_2$ 1-in-50} & Single Cos & Multi Cos & Rel $L_2$ \\
+    \midrule
+    \texttt{manga\_val} (4,518) & \textbf{0.970} & \textbf{0.811} & \textbf{0.938} & \textbf{0.692} & 0.717 & 0.790 & 0.673 \\
+    \texttt{manga\_test} (4,125) & \textbf{0.953} & \textbf{0.787} & \textbf{0.910} & \textbf{0.670} & 0.701 & 0.793 & 0.692 \\
+    \texttt{comix\_val} (395, 0-shot) & \textbf{0.977} & 0.516 & \textbf{0.899} & 0.276 & 0.520 & 0.594 & 0.855 \\
+    \texttt{comix\_test} (922, 0-shot) & \textbf{0.970} & 0.582 & \textbf{0.905} & 0.399 & 0.583 & 0.656 & 0.810 \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\begin{table}[t]
+  \centering
+  \caption{CD-JEPA v3 pure visual JEPA prediction ($\Pphi$, zero text visible) and collapse diagnostics.}
+  \label{tab:v3_pred}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{lccccccc}
+    \toprule
+    Split & Cos 1-in-10 & $L_2$ 1-in-10 & Cos R@5 & Cos 1-in-50 & Mean Cos & Eff.\ Rank & Vis.\ Anchor Corr \\
+    \midrule
+    \texttt{manga\_val} & \textbf{0.395} & 0.240 & 0.878 & \textbf{0.159} & 0.480 & 70.6 & 0.700 \\
+    \texttt{manga\_test} & \textbf{0.382} & 0.235 & \textbf{0.888} & \textbf{0.144} & 0.475 & 85.0 & \textbf{0.754} \\
+    \texttt{comix\_val} (0-shot) & \textbf{0.276} & 0.134 & 0.790 & \textbf{0.099} & 0.282 & 76.0 & 0.443 \\
+    \texttt{comix\_test} (0-shot) & \textbf{0.267} & 0.117 & \textbf{0.808} & \textbf{0.068} & 0.335 & 89.7 & 0.586 \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.95\textwidth]{../assets/v3_scaling_comparison.png}
+  \caption{Scaling progression from v1 (3 shards, 3 epochs) through v2 (3 shards, 7 epochs) to v3 (13 shards, 10 epochs).}
+  \label{fig:v3_scale}
+\end{figure}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth,height=0.84\textheight,keepaspectratio]{../assets/v3_scaled_eval_qualitative.png}
+  \caption{Qualitative norm-matched \textsc{SONAR} decodes for \texttt{v3\_scaled\_infonce\_ep2\_3/best.pt}.}
+  \label{fig:v3_qual}
+\end{figure}
+
+\section{Discussion and Transition to v4}
+Scaling training data $4.32\times$ yields a remarkable homomorphic encoder: zero-shot unseen Western comics reach \textbf{97.0\%} 1-in-10 R@1 and \textbf{90.5\%} 1-in-50 R@1 ($+17.2$ pp over v2), while in-domain manga achieves \textbf{78.7--81.1\%} strict Euclidean $L_2$ 1-in-10 R@1.
+Comparing cosine vs.\ $L_2$ Cloze on \texttt{comix\_test} ($97.0\%$ vs.\ $58.2\%$) cleanly diagnoses out-of-domain magnitude attenuation ($\mathrm{rel\_l2}=0.810$ vs.\ $0.692$) even when direction is nearly saturated.
+
+Simultaneously, single-panel visual prediction reaches $38.2\%$ on \texttt{manga\_test} ($14.4\%$ 1-in-50) — approaching the natural ceiling of predicting a missing line from a single isolated panel without surrounding narrative context.
+In Paper~4 (v4), we freeze this v3 homomorphic encoder $\EV$ (locking in its $95.3\% / 97.0\%$ algebra permanently) and lift visual dialogue prediction to full comic-page context.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+\end{document}

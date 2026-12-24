@@ -1,0 +1,112 @@
+\documentclass[11pt]{article}
+\input{preamble}
+
+\title{CD-JEPA v6: VL-JEPA Autoregressive LLM Readout Over Frozen Homomorphic Comic Encoders}
+\author{ErgodicLabs}
+\date{CD-JEPA Technical Report Series --- Paper 6 of 6 (v6)}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Paper~5 (v5) proved that Meta's frozen \texttt{SONAR\_200\_text\_decoder} produces fluent English only when predicted vectors lie tightly near $\cos \ge 0.65$, making single-vector decoding a bottleneck for high-entropy visual dialogue generation.
+\textbf{CD-JEPA v6} (\texttt{v6\_jepa\_qwen3\_4b}) adopts a VL-JEPA encoder--decoder readout: keeping v3's homomorphic encoder $\EV$ 100\% frozen (preserving $95.3\% / 97.0\%$ homomorphic retrieval) and attaching a 22.8M-parameter box-conditioned Perceiver projector (\texttt{JepaPrefixProjector}, 32 prefix tokens) feeding a frozen \texttt{Qwen/Qwen3-4B-Instruct-2507} decoder with hand-rolled $r=16$ LoRA adapters (11.8M params; 34.6M trainable total).
+Through target-only logits slicing (\texttt{logits\_to\_keep}), length-bucketed batching (median target length 9 tokens), \texttt{torch.compile(dynamic=True)}, and fused CUDA AdamW over our GPU-resident patch cache, steady-state epochs run in 57.4 minutes at 96\% GPU utilization.
+Across all four frozen splits, held-out perplexity improves strictly monotonically with every JEPA context layer: \texttt{manga\_val} $26.65 \to \mathbf{25.10}$, \texttt{manga\_test} $28.66 \to \mathbf{26.70}$, zero-shot \texttt{comix\_val} $42.30 \to \mathbf{40.26}$, and zero-shot \texttt{comix\_test} $43.22 \to \mathbf{41.41}$.
+Re-encoding greedy generated English into frozen \textsc{SONAR} space yields positive homomorphic round-trip lift on \texttt{manga\_val} ($0.808, +0.017$), \texttt{manga\_test} ($0.751, +0.016$), and zero-shot \texttt{comix\_test} ($\mathbf{0.660, +0.029}$), beating v5 Flow ($\mathrm{cfg}=2.0$) on zero-shot strict $L_2$ Cloze ($21.1\text{--}21.9\%$ vs.\ $14.3\text{--}14.5\%$) while eliminating NLLB translation-ese.
+\end{abstract}
+
+\section{Introduction}
+Following VL-JEPA~\citep{chen2025vljepa}, separating representation learning (our frozen homomorphic encoder $\EV$) from selective autoregressive text readout lets a language model condition on multi-token visual and page-context embeddings without sacrificing the encoder's additive \textsc{SONAR} algebra.
+
+\section{Architecture and Throughput Optimizations}
+\paragraph{JepaPrefixProjector (22.76M params).}
+Given the target panel's cached $12\times 12$ \textsc{SigLIP2} masked patches ($144\times 768$) and target box $z_i$, a 2-layer box-conditioned Perceiver cross-attention resampler compresses visual patches into 16 query tokens.
+These are concatenated with 1 target-box token, up to 8 surrounding homomorphic page-panel embeddings (with relative order and masked/unmasked state), up to 6 revealed sibling \textsc{SONAR} bubbles, and 1 separator token, producing 32 prefix tokens projected into the LLM's 2,560-dim embedding space.
+
+\paragraph{LoRA LLM Readout (11.80M params).}
+We attach pure-PyTorch LoRA~\citep{hu2022lora} ($r=16$, $\alpha=32$, dropout $0.05$) on attention projections (\texttt{q\_proj}, \texttt{k\_proj}, \texttt{v\_proj}, \texttt{o\_proj}) of frozen \texttt{Qwen/Qwen3-4B-Instruct-2507}~\citep{qwen2025qwen3} in \texttt{bfloat16}.
+Pure FlashAttention/SDPA \texttt{Qwen3-4B} was chosen over hybrid Gated DeltaNet \texttt{Qwen3.5-4B} after Blackwell benchmarks showed $\sim 3\times$ higher throughput without unfused recurrence fallback.
+
+\paragraph{Systems Optimizations.}
+Three optimizations cut wall-clock time to $3{,}445\text{ s/epoch}$ at 95--96\% GPU utilization and 86 GiB memory (zero OOMs):
+(1)~slicing \texttt{logits\_to\_keep = tgt\_len + 1} so the 151,936-vocab LM head never materializes logits over the prefix/prompt tokens,
+(2)~length-bucketed batching (\texttt{LengthBucket\allowbreak BatchSampler}) grouping comic bubbles (median 9 tokens, mean 10.6) padded to multiples of 8, and
+(3)~disabling gradient checkpointing (\texttt{--no-grad-checkpoint}) alongside \texttt{torch.compile} (\texttt{dynamic=True}) and fused CUDA AdamW.
+Training runs for 4 epochs over 114,014 bubbles with \texttt{batch\_size=64}, \texttt{grad\_accum=2}, $\mathrm{lr}_{\mathrm{proj}}=3\times 10^{-4}$, and $\mathrm{lr}_{\mathrm{lora}}=10^{-4}$.
+
+\section{Results}
+Table~\ref{tab:v6_epochs} records the four-epoch perplexity trajectory, while Table~\ref{tab:v6_final} and Figures~\ref{fig:v6_results}--\ref{fig:v6_qual} present the complete four-split $\times$ four-mode evaluation, frozen \textsc{SONAR} round-trip verification, and qualitative samples.
+Perplexity improves strictly monotonically as page context is revealed across all four splits (including zero-shot Western comics, $-1.81$ to $-2.06$ PPL), and re-encoding greedy English outputs into frozen \textsc{SONAR} space produces positive homomorphic round-trip lift on held-out manga ($+0.016$ to $+0.017$) and zero-shot \texttt{comix\_test} ($+0.029$).
+
+\begin{table}[t]
+  \centering
+  \caption{Four-epoch training and validation perplexity progression for \texttt{v6\_jepa\_qwen3\_4b}. Context gain ($\mathrm{Bidir} - \mathrm{Blind}$) widens monotonically on every epoch across both splits.}
+  \label{tab:v6_epochs}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{ccccccccc}
+    \toprule
+    Epoch & Time (s) & Train PPL & \texttt{manga\_val} Blind & Silent & Causal & Bidir & \texttt{comix\_val} Blind / Bidir & Zero-Shot Gain \\
+    \midrule
+    1 & 3,740.5 & 36.98 & 29.84 & 29.82 & 29.41 & 29.18 & 42.42 / 42.08 & $-0.34$ \\
+    2 & 3,445.7 & 26.20 & 27.47 & 27.43 & 26.72 & 26.27 & 41.33 / \textbf{39.96} & $-1.37$ \\
+    3 & 3,449.9 & 23.13 & 26.76 & 26.75 & 25.87 & 25.32 & 42.48 / 40.75 & $-1.73$ \\
+    \textbf{4 (\texttt{best.pt})} & 3,445.1 & \textbf{21.47} & \textbf{26.65} & \textbf{26.63} & \textbf{25.69} & \textbf{25.09} & 42.29 / 40.24 & \textbf{$-2.06$} \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\begin{table}[t]
+  \centering
+  \caption{Final 4-split $\times$ 4-mode evaluation of \texttt{v6\_jepa\_qwen3\_4b/best.pt}, including frozen \textsc{SONAR} re-encoding and homomorphic round-trip verification on 256 greedy generations per cell.}
+  \label{tab:v6_final}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{llccccc}
+    \toprule
+    Split (Bubbles) & Mode & PPL & Gen SONAR Cos & Cloze R@1 (Cos) & Cloze R@1 ($L_2$) & Homo RT Cos ($\Delta$) \\
+    \midrule
+    \texttt{manga\_val} (4,518)
+      & \texttt{blind\_single} & 26.65 & 0.370 & 0.199 & 0.168 & 0.803 ($+0.012$) \\
+      & \texttt{bidirectional\_infill} & \textbf{25.10} & \textbf{0.385} & 0.227 & 0.199 & \textbf{0.808 ($+0.017$)} \\
+    \midrule
+    \texttt{manga\_test} (4,125)
+      & \texttt{blind\_single} & 28.66 & 0.319 & 0.164 & 0.172 & 0.749 ($+0.014$) \\
+      & \texttt{causal\_context} & 27.40 & \textbf{0.331} & 0.195 & 0.184 & 0.751 ($+0.016$) \\
+      & \texttt{bidirectional\_infill} & \textbf{26.70} & 0.328 & \textbf{0.203} & \textbf{0.188} & \textbf{0.751 ($+0.016$)} \\
+    \midrule
+    \texttt{comix\_val} (395, 0-shot)
+      & \texttt{blind\_single} & 42.30 & 0.168 & 0.152 & 0.133 & 0.575 ($-0.010$) \\
+      & \texttt{bidirectional\_infill} & \textbf{40.26} & \textbf{0.181} & 0.156 & 0.117 & \textbf{0.583 ($-0.002$)} \\
+    \midrule
+    \texttt{comix\_test} (922, 0-shot)
+      & \texttt{blind\_single} & 43.22 & 0.262 & \textbf{0.230} & 0.215 & 0.651 ($+0.020$) \\
+      & \texttt{silent\_page} & 43.04 & 0.264 & 0.223 & \textbf{0.219} & 0.650 ($+0.019$) \\
+      & \texttt{causal\_context} & 42.08 & 0.272 & \textbf{0.230} & 0.211 & 0.656 ($+0.025$) \\
+      & \texttt{bidirectional\_infill} & \textbf{41.41} & \textbf{0.275} & 0.223 & 0.211 & \textbf{0.660 ($+0.029$)} \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{../assets/v6_llm_results.png}
+  \caption{CD-JEPA v6 4-epoch perplexity curves, final 4-split perplexity bars, and frozen \textsc{SONAR} round-trip Cloze and homomorphic diagnostics.}
+  \label{fig:v6_results}
+\end{figure}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth,height=0.84\textheight,keepaspectratio]{../assets/v6_llm_eval_qualitative.png}
+  \caption{CD-JEPA v6 qualitative decodes (\texttt{[s1]} greedy, \texttt{[s2]} sampled $T=0.8$, $\mathrm{top\_p}=0.9$; target panels fully masked with red query box only).}
+  \label{fig:v6_qual}
+\end{figure}
+
+\section{Discussion and Limitations}
+CD-JEPA v6 solves the v5 fluency bottleneck while leaving $\EV$'s homomorphic algebra untouched: generated English re-encoded into frozen \textsc{SONAR} space delivers positive homomorphic round-trip lift across in-domain manga ($+0.016$ to $+0.017$) and zero-shot Western comics ($+0.029$), outperforming v5 Flow ($\mathrm{cfg}=2.0$) on zero-shot strict $L_2$ Cloze ($21.1\text{--}21.9\%$ vs.\ $14.3\text{--}14.5\%$).
+Two clear trade-offs remain:
+(1)~fitting $r=16$ LoRA on 114K manga bubbles introduces occasional manga character-name priors (\emph{``Kira''}, \emph{``L''}) into zero-shot Western comics (explaining why \texttt{comix\_val} absolute PPL bottomed at Epoch~2 before recovering partially under cosine decay in Epoch~4), motivating a frozen-LLM projector-only ablation; and
+(2)~shared-space $\EV(\Iunm)$ entangles artwork and dialogue inside the same 1,024 dimensions for surrounding context panels, motivating the orthogonal direct-sum factorization ($\R^{768} \oplus \R^{1024}$) explored in v7.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+\end{document}

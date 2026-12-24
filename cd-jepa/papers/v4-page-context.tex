@@ -1,0 +1,102 @@
+\documentclass[11pt]{article}
+\input{preamble}
+
+\title{CD-JEPA v4: Page-Level Masked Dialogue Prediction Over Frozen Homomorphic Panel Representations}
+\author{ErgodicLabs}
+\date{CD-JEPA Technical Report Series --- Paper 4 of 6 (v4)}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Single-panel dialogue prediction is fundamentally under-constrained: an isolated masked panel rarely reveals the preceding setup, off-panel interlocutor, or narrative turn.
+\textbf{CD-JEPA v4} (\texttt{v4\_page\_context}) freezes the v3 homomorphic vision encoder $\EV$ (preserving its 95.3\% manga / 97.0\% zero-shot CoMix homomorphic 1-in-10 R@1) and introduces a 6-layer cross-attention \texttt{PageContextPredictor} trained with a mixed arbitrary-masking curriculum and a 4,096-entry duplicate-aware \texttt{infonce} queue.
+Surrounding panels on the same page are represented either as masked visual embeddings $\EV(\Iall)$ or as unmasked homomorphic embeddings $\EV(\Iunm)$ carrying both artwork and dialogue semantics directly in \textsc{SONAR} space, alongside revealed sibling speech bubbles on the target panel.
+Evaluated on the exact frozen splits from v1--v3 across four masking regimes, \texttt{manga\_test} 1-in-10 Cloze R@1 jumps from $38.2\%$ (v3) to $53.2\%$ (\texttt{blind\_single}), $56.2\%$ (\texttt{causal\_context}), and \textbf{58.1\%} (\texttt{bidirectional\_infill}; 1-in-50 R@1 doubles from $14.4\% \to \mathbf{28.5\%}$).
+Zero-shot color Western comics (\texttt{comix\_test}) climb monotonically from $26.7\%$ (v3) to $28.2\%$ (\texttt{blind}), $29.3\%$ (\texttt{silent\_page}), $31.2\%$ (\texttt{causal}), and \textbf{32.5\%} (\texttt{bidirectional\_infill}; 1-in-50 R@1 $6.8\% \to \mathbf{12.6\%}$).
+\end{abstract}
+
+\section{Introduction}
+A comic page is a structured multi-panel sequence in which dialogue depends heavily on prior and subsequent panels as well as sibling bubbles within the same panel.
+Because our frozen v3 encoder $\EV$ satisfies $\EV(\Iunm) = \EV(\Iall) + \sum_j \ES(t_j)$, an unmasked neighboring panel's single 1024-dimensional embedding already encodes both its visual content and the sum of its dialogue inside frozen \textsc{SONAR} space without running OCR at inference time.
+CD-JEPA v4 exploits this property to condition latent dialogue prediction on arbitrary subsets of masked and unmasked panels across the entire page.
+
+\section{Architecture and Mixed-Masking Curriculum}
+\paragraph{Frozen Backbone and Cached Page Context.}
+We freeze \texttt{v3\_scaled\_infonce\_ep2\_3/best.pt} and cache $\EV(\Iall)$ and $\EV(\Iunm)$ for all 60,285 panels in \texttt{processed\_v3} along with page reading-order indices.
+
+\paragraph{PageContextPredictor.}
+Our predictor is a 6-layer Transformer decoder ($d=512$, 8 heads) taking the target bubble's 8-dim box query $z_i$ and cross-attending over three concatenated memory streams tagged with learned token-type embeddings:
+\begin{enumerate}
+  \item \textbf{Target masked patches:} 576 \textsc{SigLIP2} patch tokens from $\Iall$.
+  \item \textbf{Surrounding page panels} (up to 8 nearest panels in reading order): each represented by its cached v3 embedding ($\EV(\Iunm)$ when unmasked, $\EV(\Iall)$ when masked), relative page-order offset $\Delta \mathrm{panel}$, and learned state embedding (\texttt{pad}/\texttt{masked}/\texttt{unmasked}).
+  \item \textbf{Revealed sibling bubbles} on the target panel (up to 6): frozen \textsc{SONAR} embeddings $\ES(t_j)$ plus sibling bounding-box geometry and relative reading-order offset.
+\end{enumerate}
+
+\paragraph{Arbitrary-Masking Curriculum and Queue InfoNCE.}
+To support any inference masking configuration with a single model, each training sample draws from four regimes: 20\% \texttt{blind\_single}, 25\% \texttt{silent\_page} (all neighbors masked), 20\% \texttt{causal\_context} (preceding panels/siblings unmasked), and 35\% \texttt{bidirectional\_mixed} (each neighbor independently 50\% unmasked, 30\% masked, 20\% dropped; each sibling 50\% revealed).
+Optimization minimizes $\mathcal{L} = 0.5\,\mathcal{L}_{\mathrm{MSE}} + 0.5\,\mathcal{L}_{\infonce}$ using a 4,096-entry FIFO \texttt{DuplicateAwareInfoNCEQueue} (\texttt{batch\_size=128}, $\mathrm{lr}=3\times 10^{-4}$, cosine decay, 8 epochs over 114,014 bubbles).
+
+\section{Evaluation Modes and Results}
+We evaluate all four splits under four deterministic regimes: \texttt{blind\_single} (target panel only), \texttt{silent\_page} (masked neighbors only, zero text on page), \texttt{causal\_context} (preceding panels and earlier siblings unmasked), and \texttt{bidirectional\_infill} (all surrounding panels and sibling bubbles revealed).
+Validation selection score peaks at \textbf{Epoch~5} ($0.5559$), which is used for all test evaluations (Figure~\ref{fig:v4_curves}, Table~\ref{tab:v4_results}, and Figures~\ref{fig:v4_bars}--\ref{fig:v4_qual}).
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{../assets/v4_page_training_curves.png}
+  \caption{CD-JEPA v4 training curves and 4-mode validation Cloze progression across 8 epochs (best checkpoint at Epoch~5).}
+  \label{fig:v4_curves}
+\end{figure}
+
+\begin{table}[t]
+  \centering
+  \caption{CD-JEPA v4 (\texttt{best.pt}, Epoch~5) 4-mode evaluation on \texttt{manga\_test} (4,125 bubbles) and zero-shot \texttt{comix\_test} (922 bubbles) against v3.}
+  \label{tab:v4_results}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{llcccccc}
+    \toprule
+    Split & Mode & 1-in-10 R@1 & 1-in-10 R@5 & MRR & 1-in-50 R@1 & $L_2$ 1-in-10 R@1 & Mean Cos \\
+    \midrule
+    \texttt{manga\_test}
+      & v3 single-panel & 0.382 & 0.888 & 0.581 & 0.144 & \textbf{0.235} & \textbf{0.475} \\
+      & v4 \texttt{blind\_single} & 0.532 & 0.939 & 0.700 & 0.249 & 0.217 & 0.255 \\
+      & v4 \texttt{silent\_page} & 0.532 & 0.939 & 0.701 & 0.249 & 0.217 & 0.256 \\
+      & v4 \texttt{causal\_context} & 0.562 & 0.950 & 0.723 & 0.278 & 0.221 & 0.263 \\
+      & v4 \texttt{bidirectional\_infill} & \textbf{0.581} & \textbf{0.953} & \textbf{0.735} & \textbf{0.285} & 0.225 & 0.265 \\
+    \midrule
+    \texttt{comix\_test} (0-shot)
+      & v3 single-panel & 0.267 & \textbf{0.808} & 0.478 & 0.068 & 0.117 & \textbf{0.335} \\
+      & v4 \texttt{blind\_single} & 0.282 & 0.774 & 0.491 & 0.101 & 0.124 & 0.166 \\
+      & v4 \texttt{silent\_page} & 0.293 & 0.781 & 0.497 & 0.104 & 0.126 & 0.169 \\
+      & v4 \texttt{causal\_context} & 0.312 & 0.783 & 0.515 & 0.118 & 0.129 & 0.179 \\
+      & v4 \texttt{bidirectional\_infill} & \textbf{0.325} & 0.797 & \textbf{0.524} & \textbf{0.126} & \textbf{0.130} & 0.181 \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.95\textwidth]{../assets/v4_page_eval_bars.png}
+  \caption{Four-split, four-mode comparison of CD-JEPA v4 against v3 and the centroid baseline.}
+  \label{fig:v4_bars}
+\end{figure}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth,height=0.84\textheight,keepaspectratio]{../assets/v4_page_eval_qualitative.png}
+  \caption{CD-JEPA v4 qualitative \textsc{SONAR} decodes across all four masking modes (target panels fully masked, zero ground-truth text pictured).}
+  \label{fig:v4_qual}
+\end{figure}
+
+\section{Key Takeaways and Motivation for v5}
+\begin{enumerate}
+  \item \textbf{Queue InfoNCE + 6-layer predictor lifts even \texttt{blind\_single} by $+15.0$ pp} ($38.2\% \to 53.2\%$ on \texttt{manga\_test}; 1-in-50 $14.4\% \to 24.9\%$).
+  \item \textbf{Monotonic context gains on every split:} Revealing surrounding unmasked panels and sibling bubbles adds $+4.9$ pp on \texttt{manga\_test} (\textbf{58.1\%} 1-in-10, \textbf{28.5\%} 1-in-50) and $+4.3$ pp zero-shot on \texttt{comix\_test} (\textbf{32.5\%} 1-in-10, \textbf{12.6\%} 1-in-50).
+  \item \textbf{Directional ranking vs.\ manifold fidelity trade-off:} Equal-weight 4,096-queue \texttt{infonce} sharpens cosine retrieval dramatically ($+19.9$ pp) while pushing deterministic point predictions off \textsc{SONAR}'s native Euclidean manifold (mean cosine drops $0.475 \to 0.265$, strict $L_2$ Cloze stays flat at $22.5\%$).
+\end{enumerate}
+
+This motivates Paper~5 (v5): replacing deterministic single-point regression with \textbf{conditional Rectified Flow Matching} to sample sharp, on-manifold \textsc{SONAR} embeddings directly.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+\end{document}

@@ -235,3 +235,14 @@ outputs/
 *.tar
 *.tar.gz
 .DS_Store
+
+# LaTeX build artifacts
+*.aux
+*.bbl
+*.blg
+*.fdb_latexmk
+*.fls
+*.out
+*.toc
+*.synctex.gz
+cd-jepa/papers/build/
