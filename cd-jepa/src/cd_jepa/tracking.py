@@ -2,14 +2,21 @@
 
 Tracking is on only when `RUNTRACK_URL` is set. Step records are logged at their global step with
 names prefixed `step/`; epoch records at their epoch number. Nested records become slash-separated
-names, such as `val/manga_val/bidirectional_infill/sample_cosine`. A tracked run stops if the
+names, such as `val/manga_val/bidirectional_infill/sample_cosine`. Each run records the commit it
+ran from as its revision (with `-dirty` when tracked files had uncommitted changes), and the
+branch, remote, command line, and host in its config under `source`. A tracked run stops if the
 server is unreachable.
 """
 
 import json
 import math
 import os
+import re
+import socket
+import subprocess
+import sys
 from dataclasses import asdict
+from pathlib import Path
 from typing import Any
 
 from runtrack import Client, Run
@@ -19,14 +26,58 @@ PROJECT = "cd-jepa"
 MAX_METRICS_PER_CALL = 128
 
 
+def git(*args: str) -> str:
+    """Output of a git command run in this package's checkout, or "" outside one."""
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(Path(__file__).resolve().parent), *args],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return result.stdout.strip()
+
+
+def source() -> dict[str, Any]:
+    """Where the running code came from: commit, branch, remote, uncommitted changes, command."""
+    info: dict[str, Any] = {"command": sys.argv, "host": socket.gethostname()}
+    sha = git("rev-parse", "HEAD")
+    if sha:
+        info.update(
+            sha=sha,
+            branch=git("rev-parse", "--abbrev-ref", "HEAD"),
+            dirty=bool(git("status", "--porcelain", "--untracked-files=no")),
+            # strip any credentials embedded in the remote URL
+            remote=re.sub(r"//[^/@]+@", "//", git("remote", "get-url", "origin")),
+        )
+    return info
+
+
+def run_name(output_dir: Path) -> str:
+    """The output directory's name, with its parent's when nested one level inside `runs/`, so
+    outputs such as `runs/v5_stability.6E1WqaNP/42-masked` stay distinct across batches."""
+    if output_dir.parent.parent.name == "runs":
+        return f"{output_dir.parent.name}/{output_dir.name}"
+    return output_dir.name
+
+
 def start_run(cfg: Any) -> Run | None:
-    """Start a run named after the output directory, with the training config. Child processes,
-    such as the async flow eval worker, inherit `RUNTRACK_RUN_ID` and log to the same run."""
+    """Start a run named after the output directory, with the training config and the commit it
+    ran from. Child processes, such as the async flow eval worker, inherit `RUNTRACK_RUN_ID` and
+    log to the same run."""
     url = os.environ.get("RUNTRACK_URL")
     if not url:
         return None
     config = json.loads(json.dumps(asdict(cfg), default=str))
-    run = Client(url).start(PROJECT, cfg.output_dir.name, config=config)
+    config["source"] = src = source()
+    revision = src.get("sha", "") + ("-dirty" if src.get("dirty") else "")
+    model = str(getattr(cfg, "llm_model_id", "") or "")
+    run = Client(url).start(
+        PROJECT, run_name(Path(cfg.output_dir)), model=model, revision=revision, config=config
+    )
     os.environ["RUNTRACK_RUN_ID"] = run.id
     return run
 
