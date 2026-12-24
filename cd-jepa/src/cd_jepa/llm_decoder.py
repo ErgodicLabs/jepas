@@ -17,6 +17,8 @@ class JepaLlmConfig:
     llm_model_id: str = DEFAULT_LLM_MODEL_ID
     vision_dim: int = 768
     sonar_dim: int = 1024
+    # Width of the cached page-panel embeddings; 0 means sonar_dim (v7 direct-sum uses 1792).
+    panel_emb_dim: int = 0
     bridge_dim: int = 512
     llm_dim: int = 2560
     num_visual_queries: int = 16
@@ -132,9 +134,10 @@ class JepaPrefixProjector(nn.Module):
         )
 
         # Surrounding page panel embeddings (homomorphic unmasked or masked E_V vectors).
+        panel_emb_dim = config.panel_emb_dim or config.sonar_dim
         self.ctx_panel_proj = nn.Sequential(
-            nn.LayerNorm(config.sonar_dim),
-            nn.Linear(config.sonar_dim, d),
+            nn.LayerNorm(panel_emb_dim),
+            nn.Linear(panel_emb_dim, d),
             nn.GELU(),
             nn.Linear(d, d),
         )
