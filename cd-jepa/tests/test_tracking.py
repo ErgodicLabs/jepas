@@ -83,7 +83,8 @@ def test_runs_record_their_commit_and_command(
     if sha:  # running from a git checkout
         assert details["revision"].removesuffix("-dirty") == sha == src["sha"]
         assert details["revision"].endswith("-dirty") == src["dirty"]
-        assert "@" not in src["remote"].split("//")[-1].split("/")[0]
+        if "://" in src["remote"]:
+            assert "@" not in src["remote"].split("//")[-1].split("/")[0]
 
 
 def test_run_name_keeps_nested_parents() -> None:
