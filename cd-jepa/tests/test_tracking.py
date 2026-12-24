@@ -92,3 +92,46 @@ def test_run_name_keeps_nested_parents() -> None:
     assert tracking.run_name(Path("v4")) == "v4"
     assert tracking.run_name(Path("/tmp/x/v9-flow")) == "v9-flow"
     assert tracking.run_name(Path("/x/runs/v5_stability.q/42-masked")) == "v5_stability.q/42-masked"
+
+
+def test_tracked_starts_first_and_records_the_traceback(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, server_url: str
+) -> None:
+    monkeypatch.setenv("RUNTRACK_URL", server_url)
+    seen = []
+
+    @tracking.tracked
+    def train(cfg: Config) -> str:
+        run = tracking.current_run()
+        assert run is not None  # the run exists before any setup
+        seen.append(get(f"{server_url}/api/runs/{run.id}")["status"])
+        if cfg.lr < 0:
+            raise RuntimeError("Failed to find C compiler")
+        return "best.pt"
+
+    assert train(Config(tmp_path / "ok", 1e-3)) == "best.pt"
+    with pytest.raises(RuntimeError, match="C compiler"):
+        train(Config(tmp_path / "broken", -1.0))
+    runs = {r["name"]: r for r in get(f"{server_url}/api/runs")["runs"]}
+    assert seen == ["running", "running"]
+    assert runs["ok"]["status"] == "completed"
+    failed = get(f"{server_url}/api/runs/{runs['broken']['id']}")
+    assert failed["status"] == "failed"
+    assert "RuntimeError: Failed to find C compiler" in failed["error"]
+
+
+def test_failure_is_raised_even_if_runtrack_is_gone(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, server_url: str
+) -> None:
+    monkeypatch.setenv("RUNTRACK_URL", server_url)
+
+    def unreachable(self: object, *args: object, **kwargs: object) -> None:
+        raise OSError("connection refused")
+
+    @tracking.tracked
+    def train(cfg: Config) -> None:
+        monkeypatch.setattr(tracking.Run, "finish", unreachable)
+        raise ValueError("training broke")
+
+    with pytest.raises(ValueError, match="training broke"):
+        train(Config(tmp_path / "gone", 1e-3))

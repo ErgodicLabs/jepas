@@ -433,6 +433,7 @@ def generate_epoch_flow_preview(
     print(f"Saved epoch {epoch} flow qualitative preview -> {out_png}")
 
 
+@tracking.tracked
 def run_train_flow(cfg: FlowTrainConfig) -> Path:
     seed_everything(cfg.seed)
     cfg.output_dir.mkdir(parents=True, exist_ok=True)
@@ -569,7 +570,7 @@ def run_train_flow(cfg: FlowTrainConfig) -> Path:
         )
         + "\n"
     )
-    run = tracking.start_run(cfg)
+    run = tracking.current_run()
 
     metrics_path = cfg.output_dir / "metrics.jsonl"
     step_losses_path = cfg.output_dir / "step_losses.jsonl"
@@ -827,7 +828,6 @@ def run_train_flow(cfg: FlowTrainConfig) -> Path:
         if ret_code != 0:
             raise RuntimeError(f"Final background flow-epoch eval failed with code {ret_code}")
 
-    tracking.finish(run)
     return best_path
 
 
