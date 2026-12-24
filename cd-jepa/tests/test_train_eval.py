@@ -227,3 +227,33 @@ def test_direct_sum_orthogonal_subspaces_and_loss(tmp_path: Path) -> None:
     assert args.w_ortho_zero == 1.5
     assert args.w_vis_inv == 0.8
     assert args.compile is True
+
+
+def test_dual_pool_clones_pretrained_vision_head() -> None:
+    backbone = DummyVisionBackbone(32, 16)
+
+    class MeanHead(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.proj = nn.Linear(32, 32)
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return self.proj(x.mean(dim=1))
+
+    backbone.head = MeanHead()  # type: ignore[attr-defined]
+    cfg = CDJepaConfig(
+        sonar_dim=64,
+        visual_dim=48,
+        dual_pool=True,
+        predictor_dim=32,
+        predictor_layers=2,
+        predictor_heads=4,
+    )
+    model = CDJepaModel(config=cfg, vision_backbone=backbone, vision_dim=32)
+    assert isinstance(model.sonar_pool, MeanHead)
+    assert isinstance(model.visual_pool, MeanHead)
+    assert model.sonar_pool is not backbone.head
+    assert model.visual_pool is not model.sonar_pool
+    assert torch.allclose(model.sonar_pool.proj.weight, backbone.head.proj.weight)
+    out, _ = model.encode_panel(torch.randn(2, 3, 16, 16))
+    assert out.shape == (2, 112)

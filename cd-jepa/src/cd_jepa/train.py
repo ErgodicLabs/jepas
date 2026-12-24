@@ -68,13 +68,25 @@ def seed_everything(seed: int) -> None:
 def build_optimizer(model: CDJepaModel, cfg: TrainConfig) -> torch.optim.AdamW:
     backbone_params = list(model.vision_model.parameters())
     backbone_ids = {id(p) for p in backbone_params}
-    head_params = [p for p in model.parameters() if id(p) not in backbone_ids]
+    pool_params: list[torch.nn.Parameter] = []
+    if model.sonar_pool is not None:
+        pool_params.extend(model.sonar_pool.parameters())
+    if model.visual_pool is not None:
+        pool_params.extend(model.visual_pool.parameters())
+    pool_ids = {id(p) for p in pool_params}
+    head_params = [
+        p for p in model.parameters() if id(p) not in backbone_ids and id(p) not in pool_ids
+    ]
     use_fused = any(p.is_cuda for p in model.parameters())
+    param_groups: list[dict[str, Any]] = [
+        {"params": head_params, "lr": cfg.lr_head},
+        {"params": backbone_params, "lr": cfg.lr_backbone},
+    ]
+    if pool_params:
+        # Fine-tune cloned pretrained attention poolers at a gentler LR than random heads.
+        param_groups.append({"params": pool_params, "lr": min(cfg.lr_head, 5e-5)})
     return torch.optim.AdamW(
-        [
-            {"params": head_params, "lr": cfg.lr_head},
-            {"params": backbone_params, "lr": cfg.lr_backbone},
-        ],
+        param_groups,
         weight_decay=cfg.weight_decay,
         fused=use_fused,
     )

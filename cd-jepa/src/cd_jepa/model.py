@@ -1,3 +1,4 @@
+import copy
 from dataclasses import dataclass
 
 import torch
@@ -38,6 +39,17 @@ class PatchAttentionPool(nn.Module):
         q = self.query.expand(patch_tokens.shape[0], -1, -1)
         pooled, _ = self.attn(query=q, key=kv, value=kv, need_weights=False)
         return self.out_norm(pooled.squeeze(1))
+
+
+def build_dual_pool_head(vision_model: nn.Module, vision_dim: int) -> nn.Module:
+    """Clone pretrained SigLIP2 attention pooler when present so OCR/visual priors stay intact."""
+    pretrained_head = getattr(vision_model, "head", None)
+    if isinstance(pretrained_head, nn.Module):
+        cloned = copy.deepcopy(pretrained_head)
+        for param in cloned.parameters():
+            param.requires_grad = True
+        return cloned
+    return PatchAttentionPool(vision_dim)
 
 
 class DialoguePredictor(nn.Module):
@@ -114,11 +126,13 @@ class CDJepaModel(nn.Module):
             resolved_vision_dim = vision_dim
 
         self.vision_dim = resolved_vision_dim
-        self.sonar_pool: PatchAttentionPool | None = (
-            PatchAttentionPool(resolved_vision_dim) if config.dual_pool else None
+        self.sonar_pool: nn.Module | None = (
+            build_dual_pool_head(self.vision_model, resolved_vision_dim)
+            if config.dual_pool
+            else None
         )
-        self.visual_pool: PatchAttentionPool | None = (
-            PatchAttentionPool(resolved_vision_dim)
+        self.visual_pool: nn.Module | None = (
+            build_dual_pool_head(self.vision_model, resolved_vision_dim)
             if (config.dual_pool and config.visual_dim > 0)
             else None
         )
