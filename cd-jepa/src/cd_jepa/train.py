@@ -232,6 +232,7 @@ def save_checkpoint(
     torch.save(payload, path)
 
 
+@tracking.tracked
 def run_train(cfg: TrainConfig) -> Path:
     seed_everything(cfg.seed)
     cfg.output_dir.mkdir(parents=True, exist_ok=True)
@@ -286,7 +287,7 @@ def run_train(cfg: TrainConfig) -> Path:
         "steps_per_epoch": len(train_loader),
     }
     (cfg.output_dir / "config.json").write_text(json.dumps(config_record, indent=2) + "\n")
-    run = tracking.start_run(cfg)
+    run = tracking.current_run()
 
     metrics_log_path = cfg.output_dir / "metrics.jsonl"
     step_log_path = cfg.output_dir / "step_losses.jsonl"
@@ -430,5 +431,4 @@ def run_train(cfg: TrainConfig) -> Path:
             best_score = selection_score
             save_checkpoint(best_path, model, epoch, epoch_record, cfg)
 
-    tracking.finish(run)
     return best_path

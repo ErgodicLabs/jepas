@@ -6,8 +6,13 @@ names, such as `val/manga_val/bidirectional_infill/sample_cosine`. Each run reco
 ran from as its revision (with `-dirty` when tracked files had uncommitted changes), and the
 branch, remote, command line, and host in its config under `source`. A tracked run stops if the
 server is unreachable.
+
+Training entry points use `@tracked`, which starts the run before any slow setup (model downloads,
+caches), so the run appears at once, and finishes it as failed, with the traceback, if training
+raises.
 """
 
+import functools
 import json
 import math
 import os
@@ -15,6 +20,8 @@ import re
 import socket
 import subprocess
 import sys
+import traceback
+from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -124,3 +131,33 @@ def log_epoch(run: Run | None, epoch: int, record: dict[str, Any]) -> None:
 def finish(run: Run | None) -> None:
     if run is not None:
         run.finish()
+
+
+def fail(run: Run | None, error: BaseException) -> None:
+    """Finish the run as failed (cancelled for Ctrl-C) with the traceback. Never raises, so a
+    tracking problem cannot hide the training error."""
+    if run is None:
+        return
+    status = "cancelled" if isinstance(error, KeyboardInterrupt) else "failed"
+    try:
+        run.finish(status, error="".join(traceback.format_exception(error)))
+    except Exception as problem:  # report it and let the training error propagate
+        print(f"runtrack: could not record the failure: {problem}", file=sys.stderr)
+
+
+def tracked[T](train: Callable[..., T]) -> Callable[..., T]:
+    """Start the run for `train(cfg, ...)` before it does anything, finish it when it returns, and
+    record the traceback if it raises. Inside, `current_run()` gives the run."""
+
+    @functools.wraps(train)
+    def wrapper(cfg: Any, *args: Any, **kwargs: Any) -> T:
+        run = start_run(cfg)
+        try:
+            result = train(cfg, *args, **kwargs)
+        except BaseException as error:
+            fail(run, error)
+            raise
+        finish(run)
+        return result
+
+    return wrapper
