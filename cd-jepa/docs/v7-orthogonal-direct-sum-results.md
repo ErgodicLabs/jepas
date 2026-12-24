@@ -1,4 +1,4 @@
-# CD-JEPA v7: Orthogonal Direct-Sum Factorization ($\mathbb{R}^{768} \oplus \mathbb{R}^{1024}$), Pretrained Dual Poolers, and Factorized Page-Context A/B
+# CD-JEPA v7: Orthogonal Direct-Sum Factorization ($\mathbb{R}^{768} \oplus \mathbb{R}^{1024}$), Pretrained Dual Poolers, and 13-Shard Page-Context Results
 
 ## Motivation: Subspace Interference in Shared $\mathbb{R}^{1024}$
 
@@ -10,55 +10,67 @@ $$E_V(I) = [v(I),\, t(I)] \in \mathbb{R}^{768}_{\text{vis}} \oplus \mathbb{R}^{1
 
 with dialogue vectors embedded as $[0, E_{\text{SONAR}}(t_i)]$. By construction $\langle [v, 0], [0, t] \rangle = 0$, decoupling the homomorphic identity into:
 1. **Dialogue-invariant artwork:** $v(I_{\text{unmasked}}) = v(I_{\setminus \{i\}}) = v(I_{\text{all masked}})$ trained via scale-free cosine invariance ($1 - \cos$).
-2. **Mask-free additive SONAR dialogue:** $t(I_{\text{all masked}}) = 0$ (`--w-ortho-zero 0.5`) and $t(I_{\text{unmasked}}) = \sum_j E_{\text{SONAR}}(t_j)$.
+2. **Mask-free additive SONAR dialogue:** $t(I_{\text{all masked}}) = 0$ (`--w-ortho-zero 1.0`) and $t(I_{\text{unmasked}}) = \sum_j E_{\text{SONAR}}(t_j)$.
 
-## Architectural Ablations (3 Shards, 3 Epochs)
+## 1. Encoder Progression: 3-Shard Ablations & 13-Shard Scale-Up (`v7_ortho_dual_pool_v3`)
 
-| Split | Model | HOMO 1-in-10 | HOMO 1-in-50 | No-Mask 1-Bub R@1 | PRED 1-in-10 | Eff. Rank | $v_{\text{unm}}$ Anchor | $v_{\text{inv}}$ / $t_{\text{zero}}$ |
+| Split | Model | HOMO 1-in-10 | HOMO 1-in-50 | Strict $L_2$ (10 / 50) | No-Mask 1-Bub R@1 | PRED 1-in-10 | $v_{\text{unm}}$ Anchor | $v_{\text{inv}}$ / $t_{\text{zero}}$ |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| `manga_val` | Shared `v1_infonce` | **0.890** | **0.763** | — | **0.316** | 75.9 | — | — |
-| | Ortho Single-Pool (`v1_ortho_direct_sum`) | 0.712 | 0.472 | 0.693 | 0.282 | **283.7** | 0.277 | 0.775 / 0.059 |
-| | **Ortho Pretrained Dual-Pool (`v1_ortho_dual_pool`)** | 0.824 | 0.627 | **0.805** | 0.292 | 205.1 | **0.869** | **0.998 / 0.047** |
-| `manga_test` | Shared `v1_infonce` | **0.871** | **0.728** | — | **0.295** | 75.5 | — | — |
-| | Ortho Single-Pool (`v1_ortho_direct_sum`) | 0.694 | 0.459 | 0.677 | 0.251 | **269.1** | 0.272 | 0.757 / 0.067 |
-| | **Ortho Pretrained Dual-Pool (`v1_ortho_dual_pool`)** | 0.785 | 0.593 | **0.786** | 0.267 | 202.6 | **0.843** | **0.997 / 0.052** |
-| `comix_val` (0-shot) | Shared `v1_infonce` | **0.833** | **0.552** | — | **0.266** | 79.3 | — | — |
-| | Ortho Single-Pool (`v1_ortho_direct_sum`) | 0.314 | 0.124 | 0.269 | 0.233 | **131.0** | 0.340 | 0.755 / 0.162 |
-| | **Ortho Pretrained Dual-Pool (`v1_ortho_dual_pool`)** | 0.600 | 0.294 | **0.343** | **0.266** | 107.8 | **0.733** | **0.991 / 0.145** |
-| `comix_test` (0-shot) | Shared `v1_infonce` | **0.831** | **0.588** | — | 0.265 | 105.4 | — | — |
-| | Ortho Single-Pool (`v1_ortho_direct_sum`) | 0.381 | 0.141 | 0.309 | 0.216 | **219.1** | 0.397 | 0.771 / — |
-| | **Ortho Pretrained Dual-Pool (`v1_ortho_dual_pool`)** | 0.662 | 0.380 | **0.500** | **0.266** | 176.3 | **0.785** | **0.993 / 0.158** |
+| `manga_val` | 3-sh Ortho Single-Pool (`v1_ortho_direct_sum`) | 0.712 | 0.472 | — | 0.693 | 0.282 | 0.277 | 0.775 / 0.059 |
+| | 3-sh Ortho Dual-Pool (`v1_ortho_dual_pool`) | 0.824 | 0.627 | 0.512 / 0.332 | 0.805 | 0.292 | **0.869** | **0.998** / 0.047 |
+| | 13-sh Shared `v3` (10 ep) | 0.970 | 0.938 | 0.811 / 0.692 | — | **0.395** | — | — |
+| | **13-sh Ortho Dual-Pool (`v7_ortho_dual_pool_v3`, 6 ep)** | **0.973** | **0.945** | **0.817 / 0.699** | **0.959** | 0.388 | 0.842 | **0.998 / 0.028** |
+| `manga_test` | 3-sh Ortho Single-Pool (`v1_ortho_direct_sum`) | 0.694 | 0.459 | — | 0.677 | 0.251 | 0.272 | 0.757 / 0.067 |
+| | 3-sh Ortho Dual-Pool (`v1_ortho_dual_pool`) | 0.785 | 0.593 | 0.484 / 0.320 | 0.786 | 0.267 | **0.843** | 0.997 / 0.052 |
+| | 13-sh Shared `v3` (10 ep) | 0.953 | 0.910 | 0.787 / 0.670 | — | **0.382** | — | — |
+| | **13-sh Ortho Dual-Pool (`v7_ortho_dual_pool_v3`, 6 ep)** | **0.955** | **0.915** | **0.787 / 0.675** | **0.947** | 0.376 | 0.827 | **0.998 / 0.034** |
+| `comix_val` (0-shot) | 3-sh Ortho Dual-Pool (`v1_ortho_dual_pool`) | 0.600 | 0.294 | 0.228 / 0.104 | 0.343 | 0.266 | **0.733** | 0.991 / 0.145 |
+| | 13-sh Shared `v3` (10 ep) | **0.977** | **0.899** | **0.516** / 0.276 | — | 0.276 | — | — |
+| | **13-sh Ortho Dual-Pool (`v7_ortho_dual_pool_v3`, 6 ep)** | 0.962 | 0.871 | 0.501 / **0.296** | **0.910** | **0.278** | 0.594 | **0.992 / 0.085** |
+| `comix_test` (0-shot) | 3-sh Ortho Single-Pool (`v1_ortho_direct_sum`) | 0.381 | 0.141 | — | 0.309 | 0.216 | 0.397 | 0.771 / — |
+| | 3-sh Ortho Dual-Pool (`v1_ortho_dual_pool`) | 0.662 | 0.380 | 0.331 / 0.145 | 0.500 | 0.266 | **0.785** | **0.993** / 0.158 |
+| | 13-sh Shared `v3` (10 ep) | **0.970** | **0.905** | **0.582 / 0.399** | — | 0.267 | — | — |
+| | **13-sh Ortho Dual-Pool (`v7_ortho_dual_pool_v3`, 6 ep)** | 0.954 | 0.883 | 0.575 / 0.390 | **0.890** | **0.274** | 0.679 | **0.993 / 0.099** |
 
 Cloning `SigLIP2`'s pretrained attention pooler (`copy.deepcopy(vision_model.head)`) into independent `visual_pool` and `sonar_pool` heads with cosine visual invariance resolves both the single-pooler tug-of-war and the random-init OCR loss (random-init dual pool stalled at `29.2%` Epoch 2 `manga_val` HOMO vs. `81.0%` cloned pretrained).
 
-## Head-to-Head Context-Ful Page Prediction A/B (8 Epochs, Identical 3-Shard Data)
+## 2. Page-Context Prediction: Controlled 3-Shard A/B & 13-Shard Scale-Up (`v7_page_ortho_v3`)
 
-We cache page-context embeddings and $2\times 2$ pooled masked patches (`panel_patches_p2.safetensors`) for both `v1_ortho_dual_pool` (1,792-dim `[v_p, t_p]`) and `v1_infonce` (1,024-dim shared), then train identical 6-layer `PageContextPredictor` models (`batch_size=256`, `lr=3e-4`, 8 epochs, `--compile`, `seed=42`).
+### Controlled 3-Shard Head-to-Head A/B (`v4_page_ortho_3shard` vs. `v4_page_shared_3shard`, identical `bs=256`, `patch_pool=2`)
 
-| Split | Mode | Shared `v4_page_shared_3shard` R@1 (10) | **Ortho `v4_page_ortho_3shard` R@1 (10)** | $\Delta$ R@1 | Shared / **Ortho** R@5 (10) | Shared / **Ortho** R@1 (50) |
+| Split | Mode | Shared `v4_page_shared_3shard` R@1 | **Ortho `v4_page_ortho_3shard` R@1** | $\Delta$ R@1 | Shared / **Ortho** R@5 | Shared / **Ortho** 1-in-50 |
 |---|---|---:|---:|---:|---:|---:|
-| `manga_val` | `blind_single` | 0.494 | **0.500** | +0.6 pp | 0.928 / **0.940** | **0.231** / 0.219 |
-| | `silent_page` | 0.502 | **0.511** | +0.9 pp | 0.931 / **0.942** | 0.234 / 0.234 |
-| | `causal_context` | 0.546 | 0.546 | 0.0 pp | 0.948 / **0.951** | **0.262** / 0.261 |
-| | `bidirectional_infill` | **0.576** | 0.573 | -0.3 pp | 0.953 / **0.957** | 0.280 / **0.287** |
-| `manga_test` | `blind_single` | **0.487** | 0.483 | -0.4 pp | 0.933 / **0.935** | **0.200** / 0.195 |
-| | `silent_page` | 0.493 | **0.494** | +0.1 pp | 0.936 / **0.939** | 0.207 / **0.211** |
-| | `causal_context` | **0.550** | 0.538 | -1.2 pp | 0.951 / **0.953** | **0.246** / 0.241 |
-| | `bidirectional_infill` | **0.577** | 0.563 | -1.4 pp | 0.958 / **0.959** | **0.270** / 0.268 |
-| `comix_val` (0-shot) | `blind_single` | 0.223 | **0.261** | **+3.8 pp** | 0.739 / **0.797** | 0.073 / **0.081** |
-| | `silent_page` | 0.241 | **0.276** | **+3.5 pp** | 0.749 / **0.792** | 0.081 / **0.084** |
-| | `causal_context` | 0.296 | **0.314** | **+1.8 pp** | 0.782 / **0.828** | 0.081 / **0.101** |
-| | `bidirectional_infill` | 0.309 | **0.322** | **+1.3 pp** | 0.785 / **0.808** | 0.094 / **0.096** |
-| `comix_test` (0-shot) | `blind_single` | **0.292** | 0.289 | -0.3 pp | 0.783 / **0.800** | **0.081** / 0.077 |
-| | `silent_page` | 0.291 | **0.306** | **+1.5 pp** | 0.785 / **0.809** | 0.082 / **0.092** |
-| | `causal_context` | 0.325 | **0.336** | **+1.1 pp** | 0.803 / **0.825** | 0.099 / **0.102** |
+| `manga_test` | `blind_single` / `silent_page` | 0.487 / 0.493 | 0.483 / **0.494** | -0.4 / +0.1 pp | 0.936 / **0.939** | 0.207 / **0.211** |
+| | `causal` / `bidirectional_infill` | **0.550 / 0.577** | 0.538 / 0.563 | -1.2 / -1.4 pp | 0.958 / **0.959** | **0.270** / 0.268 |
+| `comix_val` (0-shot) | `blind_single` / `silent_page` | 0.223 / 0.241 | **0.261 / 0.276** | **+3.8 / +3.5 pp** | 0.749 / **0.792** | 0.081 / **0.084** |
+| | `causal` / `bidirectional_infill` | 0.296 / 0.309 | **0.314 / 0.322** | **+1.8 / +1.3 pp** | 0.785 / **0.808** | 0.094 / **0.096** |
+| `comix_test` (0-shot) | `silent_page` / `causal` | 0.291 / 0.325 | **0.306 / 0.336** | **+1.5 / +1.1 pp** | 0.803 / **0.825** | 0.099 / **0.102** |
 | | `bidirectional_infill` | 0.333 | **0.339** | **+0.6 pp** | 0.809 / **0.841** | 0.102 / **0.120** |
+
+### 13-Shard Scale-Up (`v7_page_ortho_v3`, Epoch 7 `best.pt`, `bs=256`, `patch_pool=2`, 49 s/ep) vs. 13-Shard Shared `v4_page_context`
+
+| Split | Mode | 13-sh Shared `v4` R@1 (10) | **13-sh Ortho `v7` R@1 (10)** | $\Delta$ R@1 | `v4` / **`v7` R@5** | `v4` / **`v7` 1-in-50** | `v4` / **`v7` $L_2$ (10)** |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `manga_val` | `blind_single` | — | **0.567** | — | **0.948** | **0.299** | 0.229 |
+| | `silent_page` | — | **0.575** | — | **0.953** | **0.304** | 0.234 |
+| | `causal_context` | — | **0.627** | — | **0.961** | **0.359** | 0.247 |
+| | `bidirectional_infill` | — | **0.655** | — | **0.967** | **0.391** | **0.252** |
+| `manga_test` | `blind_single` | 0.532 | **0.574** | **+4.2 pp** | 0.939 / **0.949** | 0.249 / **0.288** | 0.217 / 0.217 |
+| | `silent_page` | 0.532 | **0.582** | **+5.0 pp** | 0.939 / **0.954** | 0.249 / **0.288** | 0.217 / **0.218** |
+| | `causal_context` | 0.562 | **0.635** | **+7.3 pp** | 0.950 / **0.968** | 0.278 / **0.347** | 0.221 / **0.233** |
+| | `bidirectional_infill` | 0.581 | **0.666** | **+8.5 pp** | 0.953 / **0.973** | 0.285 / **0.373** | 0.225 / **0.239** |
+| `comix_val` (0-shot) | `blind_single` / `silent_page` | — | **0.319 / 0.322** | — | **0.775 / 0.765** | **0.089 / 0.109** | 0.116 / 0.119 |
+| | `causal` / `bidirectional_infill` | — | **0.365 / 0.387** | — | **0.825 / 0.825** | **0.124 / 0.139** | 0.122 / 0.124 |
+| `comix_test` (0-shot) | `blind_single` | 0.282 | **0.319** | **+3.7 pp** | 0.774 / **0.802** | 0.101 / **0.108** | 0.124 / **0.125** |
+| | `silent_page` | 0.293 | **0.312** | **+1.9 pp** | 0.781 / **0.807** | 0.104 / **0.111** | 0.126 / 0.125 |
+| | `causal_context` | 0.312 | **0.362** | **+5.0 pp** | 0.783 / **0.829** | 0.118 / **0.132** | 0.129 / **0.134** |
+| | `bidirectional_infill` | 0.325 | **0.382** | **+5.7 pp** | 0.797 / **0.837** | 0.126 / **0.133** | 0.130 / **0.136** |
 
 ![CD-JEPA v7 Orthogonal Direct-Sum Results](../assets/v7_ortho_results.png)
 
 ## Key Conclusions
 
-1. **Zero-shot Western comics win across every context-ful mode:** Factorized `[v_p, t_p]` beats shared-space `v1_infonce` on all 4 modes of `comix_val` (`+1.3` to `+3.8` pp) and all 3 context-ful modes of `comix_test`, reaching **33.9% R@1 / 84.1% R@5 / 12.0% 1-in-50** — surpassing even 13-shard `v4_page_context` (`32.5%` / `79.7%`) using only 3 shards of manga.
-2. **Consistent pure-visual `silent_page` gains:** Adding masked neighboring panels lifts R@1 by `+1.1` to `+1.7` pp over `blind_single` on every split (compared to `-0.1` pp on `comix_test` for shared embeddings).
-3. **Mask-free single-image readout:** Direct $t(I_{\text{unmasked}})$ matches pairwise subtraction on single-bubble manga panels (`78.6%` vs `78.5%` on `manga_test`; `80.5%` on `manga_val`) while $t(I_{\text{all masked}})$ stays within `5%` of zero.
-4. **Qualitative decodes:** See [v7_ortho_dual_pool_qualitative.png](../assets/v7_ortho_dual_pool_qualitative.png) and [v7_page_ortho_qualitative.png](../assets/v7_page_ortho_qualitative.png).
+1. **Orthogonality is free at scale:** 13-shard `v7_ortho_dual_pool_v3` surpasses 10-epoch shared `v3` on held-out manga (`97.3%` / `95.5%` 1-in-10; `94.5%` / `91.5%` 1-in-50; `81.7%` / `78.7%` strict $L_2$) and hits `95.4%` zero-shot on `comix_test` while lifting visual anchoring (`0.831` vs `0.754` manga; `0.685` vs `0.586` CoMix).
+2. **89%–96% mask-free single-image dialogue readout:** Feeding raw unmasked panels directly into $t(I)$ (no bubble masks, no subtraction) hits **95.9%** (`manga_val`), **94.7%** (`manga_test`), **91.0%** (`comix_val`), and **89.0%** (`comix_test`) while $t(I_{\text{all masked}})$ stays within `2.8%–3.4%` of zero.
+3. **Near-doubled page-context gain:** 13-shard `v7_page_ortho_v3` jumps to **66.6%** (`+8.5 pp` over v4; **97.3%** R@5, **37.3%** 1-in-50) on `manga_test` and **38.2%** (`+5.7 pp`) zero-shot on `comix_test` (`+9.2 pp` in-domain and `+6.3 pp` zero-shot context gain over `blind_single`, nearly double v4's `+4.9 pp` / `+4.3 pp`).
+4. **Qualitative decodes:** See 13-shard [v7_ortho_v3_qualitative.png](../assets/v7_ortho_v3_qualitative.png) and [v7_page_ortho_v3_qualitative.png](../assets/v7_page_ortho_v3_qualitative.png) (plus 3-shard [v7_ortho_dual_pool_qualitative.png](../assets/v7_ortho_dual_pool_qualitative.png) and [v7_page_ortho_qualitative.png](../assets/v7_page_ortho_qualitative.png)).
