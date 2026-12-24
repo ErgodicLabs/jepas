@@ -17,6 +17,7 @@ from safetensors.torch import load_file
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
+from cd_jepa import tracking
 from cd_jepa.build_eval import (
     EVAL_SPLITS,
     SONAR_DECODER_ID,
@@ -594,6 +595,7 @@ def run_train_flow(cfg: FlowTrainConfig) -> Path:
         )
         + "\n"
     )
+    run = tracking.start_run(cfg)
 
     metrics_path = cfg.output_dir / "metrics.jsonl"
     step_losses_path = cfg.output_dir / "step_losses.jsonl"
@@ -727,6 +729,7 @@ def run_train_flow(cfg: FlowTrainConfig) -> Path:
                     f.write(
                         json.dumps({"epoch": epoch, "global_step": global_step, **win_avg}) + "\n"
                     )
+                tracking.log_step(run, global_step, win_avg)
                 pbar.set_postfix(
                     tot=f"{win_avg['total']:.3f}",
                     fm=f"{win_avg['flow']:.3f}",
@@ -839,6 +842,7 @@ def run_train_flow(cfg: FlowTrainConfig) -> Path:
         }
         with metrics_path.open("a") as f:
             f.write(json.dumps(epoch_record) + "\n")
+        tracking.log_epoch(run, epoch, epoch_record)
 
         print(
             f"[FlowEpoch {epoch}/{end_epoch}] "
@@ -885,6 +889,7 @@ def run_train_flow(cfg: FlowTrainConfig) -> Path:
         if ret_code != 0:
             raise RuntimeError(f"Final background flow-epoch eval failed with code {ret_code}")
 
+    tracking.finish(run)
     return best_path
 
 
@@ -964,6 +969,7 @@ def run_eval_flow_epoch(
     metrics_path = output_dir / "metrics.jsonl"
     with metrics_path.open("a") as f:
         f.write(json.dumps(epoch_record) + "\n")
+    tracking.log_epoch(tracking.current_run(), epoch, epoch_record)
 
     best_score_file = output_dir / "best_score.json"
     prev_best = -1.0

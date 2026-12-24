@@ -108,7 +108,7 @@ uv run cdjepa train --run-name v1_baseline_joint --init-from cd-jepa/runs/v1_bas
 uv run cdjepa eval run --checkpoint cd-jepa/runs/v1_baseline_joint/best.pt
 ```
 
-See [CD-JEPA v1 Baseline Results](./docs/v1-baseline-results.md), [CD-JEPA Anti-Averaging Regularization Ablation Study](./docs/v1-anti-averaging-ablation.md), [CD-JEPA v2 Extended InfoNCE Results](./docs/v2-extended-results.md), [CD-JEPA v3 Scaled Results](./docs/v3-scaled-results.md) (`95.3%` manga / `97.0%` zero-shot CoMix homomorphic 1-in-10 R@1), [CD-JEPA v4 Page-Context Results](./docs/v4-page-context-results.md) (`58.1%` manga / `32.5%` zero-shot CoMix 1-in-10 R@1), and [CD-JEPA v5 Flow-Matching Results](./docs/v5-flow-matching-results.md) (15x GPU patch-cache speedup, `norm_r = 0.995`, `33.4%` strict $L_2$ Cloze at `cfg = 6.0`, plus frozen-SONAR decoder bottleneck analysis).
+See [CD-JEPA v1 Baseline Results](./docs/v1-baseline-results.md), [CD-JEPA Anti-Averaging Regularization Ablation Study](./docs/v1-anti-averaging-ablation.md), [CD-JEPA v2 Extended InfoNCE Results](./docs/v2-extended-results.md), [CD-JEPA v3 Scaled Results](./docs/v3-scaled-results.md) (`95.3%` manga / `97.0%` zero-shot CoMix homomorphic 1-in-10 R@1), [CD-JEPA v4 Page-Context Results](./docs/v4-page-context-results.md) (`58.1%` manga / `32.5%` zero-shot CoMix 1-in-10 R@1), [CD-JEPA v5 Flow-Matching Results](./docs/v5-flow-matching-results.md) (15x GPU patch-cache speedup, `norm_r = 0.995`, `33.4%` strict $L_2$ Cloze at `cfg = 6.0`), and [CD-JEPA v6 VL-JEPA LLM Readout Results](./docs/v6-llm-decoder-results.md) (`Qwen/Qwen3-4B-Instruct-2507` LoRA readout over frozen homomorphic `E_V`, monotonic 4-mode PPL `26.65 -> 25.10` manga / `43.22 -> 41.41` zero-shot CoMix, `+0.029` zero-shot homomorphic round-trip lift).
 
 ### 3. Input Masking (On the Fly)
 
@@ -169,8 +169,12 @@ $$\mathcal{L} = \mathcal{L}_{\text{homo}} + \lambda_{\text{sig}}\,\text{SIGReg}\
 The [v5 batch stability protocol](./docs/v5-flow-stability.md) compares duplicate
 masking on and off with the same data, checkpoint, and queue.
 
-## Roadmap Beyond v5
+## Experiment Tracking
 
-* **v6 VL-JEPA LLM Readout (`CD-JEPA Encoder -> Qwen2.5-3B LoRA Decoder`):** Keep frozen homomorphic `E_V` and GPU-cached patches intact while replacing the frozen SONAR translation bottleneck with a multi-token JEPA-conditioned autoregressive decoder for fluent, scene-grounded comic dialogue.
+`train`, `train-page`, `train-flow`, and `train-llm` mirror their `step_losses.jsonl` and `metrics.jsonl` records to a [Runtrack](https://github.com/hmmrlabs/runtrack) server when `RUNTRACK_URL` is set, for example `RUNTRACK_URL=http://127.0.0.1:8765 uv run cdjepa train-flow ...`. Each run goes to project `cd-jepa`, named after its output directory, with the training config. Step records use the global step and a `step/` prefix; epoch records use the epoch number, with nested names joined by `/`. NaN, infinite, and non-numeric values stay in the JSONL files only. With `RUNTRACK_URL` unset nothing changes; with it set, an unreachable server stops the run.
+
+## Roadmap Beyond v6
+
+* **Frozen-LLM / Low-Rank Ablation & v4-Guided Conditioning:** Compare projector-only (`lora_rank = 0`) vs. LoRA decoding to remove manga character priors on zero-shot Western comics, and feed v4's `PageContextPredictor` SONAR prediction as an explicit conditioning token into `JepaPrefixProjector`.
 * **Cross-style training:** Mix public-domain Western comics (`emanuelevivoli/comix-v0_1-pages`) into training to eliminate manga-specific priors on Western panels.
 * **Multilingual comics:** Exploit SONAR's 202-language space to test Japanese manga panels decoded directly into English.

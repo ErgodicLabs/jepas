@@ -18,6 +18,7 @@ from torch.utils.data import DataLoader, Sampler
 from tqdm import tqdm
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
+from cd_jepa import tracking
 from cd_jepa.build_eval import EVAL_SPLITS, evaluate_cloze_retrieval
 from cd_jepa.encode_targets import SONAR_ENCODER_ID, encode_sonar_texts
 from cd_jepa.evaluate import load_checkpoint_model
@@ -705,6 +706,7 @@ def run_train_llm(cfg: LlmTrainConfig) -> Path:
         )
         + "\n"
     )
+    run = tracking.start_run(cfg)
 
     metrics_path = cfg.output_dir / "metrics.jsonl"
     step_losses_path = cfg.output_dir / "step_losses.jsonl"
@@ -786,19 +788,16 @@ def run_train_llm(cfg: LlmTrainConfig) -> Path:
                 if global_step % cfg.log_every == 0:
                     avg_l = float(np.mean(win_loss))
                     avg_g = float(np.mean(win_gn))
+                    step_record = {
+                        "epoch": epoch,
+                        "global_step": global_step,
+                        "nll": avg_l,
+                        "ppl": math.exp(min(avg_l, 20.0)),
+                        "grad_norm": avg_g,
+                    }
                     with step_losses_path.open("a") as f:
-                        f.write(
-                            json.dumps(
-                                {
-                                    "epoch": epoch,
-                                    "global_step": global_step,
-                                    "nll": avg_l,
-                                    "ppl": math.exp(min(avg_l, 20.0)),
-                                    "grad_norm": avg_g,
-                                }
-                            )
-                            + "\n"
-                        )
+                        f.write(json.dumps(step_record) + "\n")
+                    tracking.log_step(run, global_step, step_record)
                     pbar.set_postfix(
                         nll=f"{avg_l:.3f}",
                         ppl=f"{math.exp(min(avg_l, 20.0)):.1f}",
@@ -848,6 +847,7 @@ def run_train_llm(cfg: LlmTrainConfig) -> Path:
         }
         with metrics_path.open("a") as f:
             f.write(json.dumps(epoch_record) + "\n")
+        tracking.log_epoch(run, epoch, epoch_record)
 
         cv = val_metrics["comix_val"]
         print(
@@ -887,6 +887,7 @@ def run_train_llm(cfg: LlmTrainConfig) -> Path:
                 vision_model=vision_model,
             )
 
+    tracking.finish(run)
     return best_path
 
 

@@ -2,6 +2,7 @@ import json
 import math
 import random
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,7 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
+from cd_jepa import tracking
 from cd_jepa.dataset import ComicDialogueDataset
 from cd_jepa.evaluate import evaluate_split
 from cd_jepa.losses import (
@@ -44,6 +46,10 @@ class TrainConfig:
     pred_reg: str = "none"
     w_pred_reg: float = 0.2
     duplicate_aware_infonce: bool = True
+    visual_dim: int = 0
+    w_ortho_zero: float = 1.0
+    w_vis_inv: float = 1.0
+    compile_model: bool = False
     seed: int = 42
     log_every: int = 50
     init_from: Path | None = None
@@ -61,12 +67,14 @@ def build_optimizer(model: CDJepaModel, cfg: TrainConfig) -> torch.optim.AdamW:
     backbone_params = list(model.vision_model.parameters())
     backbone_ids = {id(p) for p in backbone_params}
     head_params = [p for p in model.parameters() if id(p) not in backbone_ids]
+    use_fused = any(p.is_cuda for p in model.parameters())
     return torch.optim.AdamW(
         [
             {"params": head_params, "lr": cfg.lr_head},
             {"params": backbone_params, "lr": cfg.lr_backbone},
         ],
         weight_decay=cfg.weight_decay,
+        fused=use_fused,
     )
 
 
@@ -82,6 +90,8 @@ def compute_batch_losses(
     batch: dict[str, torch.Tensor],
     cfg: TrainConfig,
     device: torch.device,
+    encode_fn: Callable[[torch.Tensor], tuple[torch.Tensor, torch.Tensor]] | None = None,
+    pred_fn: Callable[[torch.Tensor, torch.Tensor], torch.Tensor] | None = None,
 ) -> tuple[torch.Tensor, dict[str, float]]:
     img_u = batch["img_unmasked"].to(device, non_blocking=True)
     img_s = batch["img_single_masked"].to(device, non_blocking=True)
@@ -92,29 +102,42 @@ def compute_batch_losses(
     siglip_ref = batch["siglip_ref"].to(device, non_blocking=True)
     num_bubbles = batch["num_bubbles"].to(device, non_blocking=True)
 
+    run_encode = encode_fn if encode_fn is not None else model.encode_panel
+    run_pred = pred_fn if pred_fn is not None else model.predict_dialogue
+    bsz = img_u.shape[0]
     use_amp = device.type == "cuda"
     with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_amp):
-        e_u, _ = model.encode_panel(img_u)
-        e_a, patches_a = model.encode_panel(img_a)
+        # Fuse all 3 image views into one static-shape vision forward for higher GPU occupancy.
+        stacked_imgs = torch.cat([img_u, img_a, img_s], dim=0)
+        stacked_embs, stacked_patches = run_encode(stacked_imgs)
+        e_u = stacked_embs[:bsz]
+        e_a = stacked_embs[bsz : 2 * bsz]
+        e_s_raw = stacked_embs[2 * bsz :]
+        patches_a = stacked_patches[bsz : 2 * bsz]
+        e_s = torch.where((num_bubbles > 1).unsqueeze(-1), e_s_raw, e_a)
 
-        # Avoid duplicate vision forward passes when single-bubble and all-bubble masks match.
-        multi_mask = num_bubbles > 1
-        if bool(multi_mask.any().item()):
-            e_s_multi, _ = model.encode_panel(img_s[multi_mask])
-            e_s = e_a.clone()
-            e_s[multi_mask] = e_s_multi
-        else:
-            e_s = e_a
+        pred_std = run_pred(patches_a, box)
 
-        pred_std = model.predict_dialogue(patches_a, box)
+    v_u, t_u = model.split_panel_emb(e_u)
+    v_s, t_s = model.split_panel_emb(e_s)
+    v_a, t_a = model.split_panel_emb(e_a)
 
-    loss_homo_single = homomorphic_loss(e_s, target_std, e_u)
-    loss_homo_all = homomorphic_loss(e_a, panel_sum_std, e_u)
+    loss_homo_single = homomorphic_loss(t_s, target_std, t_u)
+    loss_homo_all = homomorphic_loss(t_a, panel_sum_std, t_u)
     loss_homo = 0.5 * (loss_homo_single + loss_homo_all)
 
-    loss_sigreg = sigreg_loss(e_a)
-    loss_vis = relational_visual_anchor_loss(e_a, siglip_ref)
+    loss_sigreg = sigreg_loss(v_a)
+    loss_vis = relational_visual_anchor_loss(v_a, siglip_ref)
     loss_pred = F.mse_loss(pred_std.float(), target_std.float())
+
+    if model.is_direct_sum():
+        loss_vis_inv = 0.5 * (
+            F.mse_loss(v_s.float(), v_u.float()) + F.mse_loss(v_a.float(), v_u.float())
+        )
+        loss_ortho_zero = F.mse_loss(t_a.float(), torch.zeros_like(t_a, dtype=torch.float32))
+    else:
+        loss_vis_inv = torch.zeros((), device=device)
+        loss_ortho_zero = torch.zeros((), device=device)
 
     infonce_diag = {
         "infonce_pos_cos": 0.0,
@@ -145,6 +168,8 @@ def compute_batch_losses(
         + cfg.w_vis * loss_vis
         + cfg.w_pred * loss_pred
         + cfg.w_pred_reg * loss_pred_reg
+        + cfg.w_vis_inv * loss_vis_inv
+        + cfg.w_ortho_zero * loss_ortho_zero
     )
 
     stats = {
@@ -155,8 +180,11 @@ def compute_batch_losses(
         "vis_anchor": float(loss_vis.item()),
         "pred": float(loss_pred.item()),
         "pred_reg": float(loss_pred_reg.item()),
-        "e_masked_std": float(e_a.detach().float().std(dim=0).mean().item()),
-        "e_masked_rank": effective_rank(e_a),
+        "vis_inv": float(loss_vis_inv.item()),
+        "ortho_zero": float(loss_ortho_zero.item()),
+        "t_masked_norm": float(t_a.detach().float().norm(dim=-1).mean().item()),
+        "e_masked_std": float(v_a.detach().float().std(dim=0).mean().item()),
+        "e_masked_rank": effective_rank(v_a),
         **infonce_diag,
     }
     return total, stats
@@ -192,9 +220,12 @@ def run_train(cfg: TrainConfig) -> Path:
     model_cfg = CDJepaConfig(
         vision_model_id=cfg.vision_model_id,
         sonar_dim=int(train_sonar.shape[1]),
+        visual_dim=cfg.visual_dim,
         sonar_scale=sonar_scale,
     )
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if device.type == "cuda":
+        torch.set_float32_matmul_precision("high")
     model = CDJepaModel(config=model_cfg).to(device)
     if cfg.init_from is not None:
         init_payload = torch.load(cfg.init_from, map_location="cpu", weights_only=False)
@@ -209,8 +240,15 @@ def run_train(cfg: TrainConfig) -> Path:
         num_workers=cfg.num_workers,
         pin_memory=(device.type == "cuda"),
         persistent_workers=(cfg.num_workers > 0),
+        prefetch_factor=4 if cfg.num_workers > 0 else None,
     )
     optimizer = build_optimizer(model, cfg)
+    encode_fn: Callable[[torch.Tensor], tuple[torch.Tensor, torch.Tensor]] = model.encode_panel
+    pred_fn: Callable[[torch.Tensor, torch.Tensor], torch.Tensor] = model.predict_dialogue
+    if cfg.compile_model and device.type == "cuda":
+        encode_fn = torch.compile(model.encode_panel)
+        pred_fn = torch.compile(model.predict_dialogue)
+        print("Enabled torch.compile on encode_panel and predict_dialogue + fused AdamW")
     total_steps = cfg.epochs * len(train_loader)
     scheduler = torch.optim.lr_scheduler.LambdaLR(
         optimizer,
@@ -224,6 +262,7 @@ def run_train(cfg: TrainConfig) -> Path:
         "steps_per_epoch": len(train_loader),
     }
     (cfg.output_dir / "config.json").write_text(json.dumps(config_record, indent=2) + "\n")
+    run = tracking.start_run(cfg)
 
     metrics_log_path = cfg.output_dir / "metrics.jsonl"
     step_log_path = cfg.output_dir / "step_losses.jsonl"
@@ -254,7 +293,9 @@ def run_train(cfg: TrainConfig) -> Path:
         )
         for batch in pbar:
             optimizer.zero_grad(set_to_none=True)
-            loss, stats = compute_batch_losses(model, batch, cfg, device)
+            loss, stats = compute_batch_losses(
+                model, batch, cfg, device, encode_fn=encode_fn, pred_fn=pred_fn
+            )
             loss.backward()
             grad_norm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip))
             stats["grad_norm"] = grad_norm
@@ -301,6 +342,7 @@ def run_train(cfg: TrainConfig) -> Path:
                 }
                 with step_log_path.open("a") as sfh:
                     sfh.write(json.dumps(step_record) + "\n")
+                tracking.log_step(run, global_step, step_record)
                 window_running = {}
                 window_batches = 0
                 max_step_pred_reg = -1.0
@@ -345,6 +387,7 @@ def run_train(cfg: TrainConfig) -> Path:
         }
         with metrics_log_path.open("a") as fh:
             fh.write(json.dumps(epoch_record) + "\n")
+        tracking.log_epoch(run, epoch, epoch_record)
 
         m_h_cos = val_manga["homomorphic_single"]["cosine"]
         m_p_cos = val_manga["visual_pred"]["cosine"]
@@ -363,4 +406,5 @@ def run_train(cfg: TrainConfig) -> Path:
             best_score = selection_score
             save_checkpoint(best_path, model, epoch, epoch_record, cfg)
 
+    tracking.finish(run)
     return best_path

@@ -1405,3 +1405,264 @@ def plot_flow_training_curves(
     plt.close(fig)
     print(f"Saved flow training curves -> {out_path}")
     return out_path
+
+
+def plot_llm_eval_results(
+    metrics_jsonl_path: Path,
+    out_path: Path,
+    eval_llm_metrics_path: Path | None = None,
+    step_losses_path: Path | None = None,
+    title_prefix: str = "v6",
+) -> Path:
+    records = load_jsonl_records(metrics_jsonl_path)
+    if not records:
+        raise ValueError(f"No epoch records found in {metrics_jsonl_path}")
+
+    epochs = [int(r["epoch"]) for r in records]
+    eval_data = (
+        json.loads(eval_llm_metrics_path.read_text())
+        if eval_llm_metrics_path is not None and eval_llm_metrics_path.exists()
+        else None
+    )
+    step_records = (
+        load_jsonl_records(step_losses_path)
+        if step_losses_path is not None and step_losses_path.exists()
+        else []
+    )
+
+    fig, axes = plt.subplots(2, 2, figsize=(15.2, 9.8), dpi=160)
+    fig.patch.set_facecolor("#ffffff")
+
+    # Panel A (0, 0): In-domain manga_val 4-mode PPL & training PPL
+    ax = axes[0, 0]
+    train_ppls = [float(r["train"]["ppl"]) for r in records]
+    ax.plot(
+        epochs,
+        train_ppls,
+        marker="x",
+        linewidth=1.8,
+        linestyle="--",
+        color="#6b7280",
+        label="Train PPL",
+    )
+    mv_vals_all = list(train_ppls)
+    for mode_key, label, color, marker in PAGE_MODE_STYLE:
+        vals = [float(r["val"]["manga_val"][mode_key]["ppl"]) for r in records]
+        mv_vals_all.extend(vals)
+        ax.plot(
+            epochs,
+            vals,
+            marker=marker,
+            linewidth=2.2,
+            color=color,
+            label=label.split(" (")[0],
+        )
+    mv_min, mv_max = min(mv_vals_all), max(mv_vals_all)
+    mv_span = max(mv_max - mv_min, 1.0)
+    ax.set_title("In-Domain manga_val 4-Mode Perplexity", fontweight="bold")
+    ax.set_xlabel("Epoch")
+    ax.set_ylabel("Perplexity (Lower is Better)")
+    ax.set_xticks(epochs)
+    ax.set_ylim(max(0.0, mv_min - 0.14 * mv_span), mv_max + 0.18 * mv_span)
+    ax.grid(True, alpha=0.3)
+    ax.legend(fontsize=8.0, frameon=True, loc="upper right", ncol=2)
+
+    # Panel B (0, 1): Zero-shot comix_val 4-mode PPL
+    ax = axes[0, 1]
+    cv_vals_all: list[float] = []
+    for mode_key, label, color, marker in PAGE_MODE_STYLE:
+        vals = [float(r["val"]["comix_val"][mode_key]["ppl"]) for r in records]
+        cv_vals_all.extend(vals)
+        ax.plot(
+            epochs,
+            vals,
+            marker=marker,
+            linewidth=2.2,
+            color=color,
+            label=label.split(" (")[0],
+        )
+    cv_min, cv_max = min(cv_vals_all), max(cv_vals_all)
+    cv_span = max(cv_max - cv_min, 1.0)
+    ax.set_title("Zero-Shot comix_val 4-Mode Perplexity", fontweight="bold")
+    ax.set_xlabel("Epoch")
+    ax.set_ylabel("Perplexity (Lower is Better)")
+    ax.set_xticks(epochs)
+    ax.set_ylim(max(0.0, cv_min - 0.14 * cv_span), cv_max + 0.22 * cv_span)
+    ax.grid(True, alpha=0.3)
+    ax.legend(fontsize=8.0, frameon=True, loc="upper right", ncol=2)
+
+    # Panel C (1, 0): Final held-out 4-split x 4-mode PPL (or step train PPL fallback)
+    ax = axes[1, 0]
+    if eval_data is not None and "splits" in eval_data:
+        split_order = [
+            sp
+            for sp in ("manga_val", "manga_test", "comix_val", "comix_test")
+            if sp in eval_data["splits"]
+        ]
+        split_labels = [
+            sp.replace("_", "\n").replace("comix", "comix\n(0-shot)") for sp in split_order
+        ]
+        x = np.arange(len(split_order))
+        width = 0.19
+        offsets = np.linspace(-1.5 * width, 1.5 * width, len(PAGE_MODE_STYLE))
+        panel_max = 0.0
+        for offset, (mode_key, label, color, _) in zip(offsets, PAGE_MODE_STYLE, strict=True):
+            vals = [float(eval_data["splits"][sp][mode_key]["ppl"]) for sp in split_order]
+            panel_max = max(panel_max, max(vals) if vals else 0.0)
+            bars = ax.bar(
+                x + offset,
+                vals,
+                width=width,
+                color=color,
+                label=label.split(" (")[0],
+                edgecolor="#111827",
+                linewidth=0.5,
+            )
+            for bar in bars:
+                val = bar.get_height()
+                ax.annotate(
+                    f"{val:.1f}",
+                    (bar.get_x() + bar.get_width() / 2.0, val),
+                    textcoords="offset points",
+                    xytext=(0, 3),
+                    ha="center",
+                    va="bottom",
+                    rotation=90,
+                    fontsize=7.3,
+                )
+        ax.set_title("Final Best-Checkpoint Perplexity Across All Splits", fontweight="bold")
+        ax.set_xticks(x)
+        ax.set_xticklabels(split_labels, fontsize=8.6)
+        ax.set_ylabel("Perplexity (Lower is Better)")
+        ax.set_ylim(0.0, panel_max * 1.28)
+        ax.grid(True, axis="y", alpha=0.3)
+        ax.legend(fontsize=7.6, frameon=True, loc="upper left", ncol=2)
+    elif step_records:
+        sx = [int(s["global_step"]) for s in step_records]
+        sppl = [float(s["ppl"]) for s in step_records]
+        ax.plot(sx, sppl, linewidth=2.0, color="#2563eb", label="Train Step PPL")
+        ax.set_title("Training Perplexity Trajectory", fontweight="bold")
+        ax.set_xlabel("Optimizer Step")
+        ax.set_ylabel("Perplexity")
+        ax.grid(True, alpha=0.3)
+        ax.legend(fontsize=8.0, frameon=True, loc="upper right")
+    else:
+        ax.axis("off")
+
+    # Panel D (1, 1): Generated-dialogue SONAR Cloze R@1 and homomorphic round-trip cosine
+    ax = axes[1, 1]
+    if eval_data is not None and "splits" in eval_data:
+        test_splits = [sp for sp in ("manga_test", "comix_test") if sp in eval_data["splits"]]
+        if not test_splits:
+            test_splits = list(eval_data["splits"].keys())[:2]
+        mode_keys = [m[0] for m in PAGE_MODE_STYLE]
+        mode_labels = [m[1].split(" (")[0] for m in PAGE_MODE_STYLE]
+        x = np.arange(len(mode_keys))
+
+        bar_series: list[tuple[str, str, list[float]]] = []
+        hrt_series: list[tuple[str, str, list[float]]] = []
+        split_styles = {
+            "manga_test": ("#2563eb", "#93c5fd", "#dc2626"),
+            "comix_test": ("#059669", "#6ee7b7", "#ea580c"),
+        }
+        for sp in test_splits:
+            c_cos, c_l2, c_hrt = split_styles.get(sp, ("#7c3aed", "#c4b5fd", "#111827"))
+            short_sp = sp.replace("_test", "")
+            bar_series.append(
+                (
+                    f"{short_sp} R@1 Cos",
+                    c_cos,
+                    [
+                        float(eval_data["splits"][sp][mk]["gen_cloze_1in10"]["recall_at_1"])
+                        for mk in mode_keys
+                    ],
+                )
+            )
+            bar_series.append(
+                (
+                    f"{short_sp} R@1 L2",
+                    c_l2,
+                    [
+                        float(eval_data["splits"][sp][mk]["gen_cloze_1in10_l2"]["recall_at_1"])
+                        for mk in mode_keys
+                    ],
+                )
+            )
+            hrt_series.append(
+                (
+                    f"{short_sp} Homo RT Cos",
+                    c_hrt,
+                    [float(eval_data["splits"][sp][mk]["homo_roundtrip_cos"]) for mk in mode_keys],
+                )
+            )
+
+        n_bars = len(bar_series)
+        width = 0.72 / max(n_bars, 1)
+        offsets = np.linspace(-0.36 + width / 2.0, 0.36 - width / 2.0, n_bars)
+        max_r1 = 0.15
+        for offset, (s_label, s_color, s_vals) in zip(offsets, bar_series, strict=True):
+            max_r1 = max(max_r1, max(s_vals) if s_vals else 0.0)
+            bars = ax.bar(
+                x + offset,
+                s_vals,
+                width=width,
+                color=s_color,
+                label=s_label,
+                edgecolor="#111827",
+                linewidth=0.5,
+            )
+            for bar in bars:
+                val = bar.get_height()
+                ax.annotate(
+                    f"{val:.2f}",
+                    (bar.get_x() + bar.get_width() / 2.0, val),
+                    textcoords="offset points",
+                    xytext=(0, 3),
+                    ha="center",
+                    va="bottom",
+                    rotation=90,
+                    fontsize=7.0,
+                )
+        ax.axhline(0.10, color="#6b7280", linestyle=":", linewidth=1.2, label="Chance (0.10)")
+        ax.set_title("Generated Text: Frozen SONAR Cloze R@1 & Homomorphic RT", fontweight="bold")
+        ax.set_xticks(x)
+        ax.set_xticklabels(mode_labels, fontsize=8.8)
+        ax.set_ylabel("Generated SONAR Cloze 1-in-10 R@1")
+        ax.set_ylim(0.0, min(1.0, max_r1 * 2.15))
+        ax.grid(True, axis="y", alpha=0.3)
+
+        ax_r = ax.twinx()
+        hrt_vals_all: list[float] = []
+        for h_label, h_color, h_vals in hrt_series:
+            hrt_vals_all.extend(h_vals)
+            ax_r.plot(
+                x,
+                h_vals,
+                marker="D",
+                linewidth=2.0,
+                linestyle="--",
+                color=h_color,
+                label=h_label,
+            )
+        h_min, h_max = min(hrt_vals_all), max(hrt_vals_all)
+        ax_r.set_ylabel("Homomorphic Round-Trip Cosine", color="#b91c1c")
+        ax_r.set_ylim(max(0.0, h_min - 0.34), min(1.02, h_max + 0.16))
+
+        h1, l1 = ax.get_legend_handles_labels()
+        h2, l2 = ax_r.get_legend_handles_labels()
+        ax.legend(h1 + h2, l1 + l2, fontsize=7.1, frameon=True, loc="upper left", ncol=2)
+    else:
+        ax.axis("off")
+
+    fig.suptitle(
+        f"CD-JEPA {title_prefix} VL-JEPA Readout (Frozen Homomorphic E_V -> LoRA LLM Decoder)",
+        fontsize=13.4,
+        fontweight="bold",
+        y=0.985,
+    )
+    fig.tight_layout(rect=(0.0, 0.0, 1.0, 0.96))
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_path, dpi=160)
+    plt.close(fig)
+    print(f"Saved LLM eval results plot -> {out_path}")
+    return out_path

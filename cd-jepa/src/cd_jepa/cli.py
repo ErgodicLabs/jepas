@@ -15,6 +15,7 @@ from cd_jepa.plots import (
     plot_ablation_comparison,
     plot_ablation_loss_curves,
     plot_flow_training_curves,
+    plot_llm_eval_results,
     run_eval_plots,
     run_page_eval_plots,
 )
@@ -220,6 +221,16 @@ def handle_eval_plot_flow(args: argparse.Namespace) -> None:
     )
 
 
+def handle_eval_plot_llm(args: argparse.Namespace) -> None:
+    plot_llm_eval_results(
+        metrics_jsonl_path=args.metrics_jsonl,
+        out_path=args.output,
+        eval_llm_metrics_path=args.eval_metrics,
+        step_losses_path=args.step_losses,
+        title_prefix=args.prefix,
+    )
+
+
 def handle_eval_flow(args: argparse.Namespace) -> None:
     output_dir = args.output_dir or args.checkpoint.parent
     run_eval_flow(
@@ -395,6 +406,10 @@ def handle_train(args: argparse.Namespace) -> None:
         pred_reg=args.pred_reg,
         w_pred_reg=args.w_pred_reg,
         duplicate_aware_infonce=not args.no_duplicate_aware_infonce,
+        visual_dim=args.visual_dim,
+        w_ortho_zero=args.w_ortho_zero,
+        w_vis_inv=args.w_vis_inv,
+        compile_model=args.compile,
         seed=args.seed,
         log_every=args.log_every,
         init_from=args.init_from,
@@ -702,6 +717,21 @@ def generate_eval_cli() -> argparse.ArgumentParser:
     eval_llm.add_argument("--seed", type=int, default=42)
     eval_llm.set_defaults(func=handle_eval_llm)
 
+    plot_llm = subparsers.add_parser(
+        "plot-llm",
+        help="Render v6 VL-JEPA LLM decoder training curves, 4-split PPL, and SONAR check plots.",
+    )
+    plot_llm.add_argument("--metrics-jsonl", type=Path, required=True)
+    plot_llm.add_argument("--eval-metrics", type=Path, default=None)
+    plot_llm.add_argument("--step-losses", type=Path, default=None)
+    plot_llm.add_argument(
+        "--output",
+        type=Path,
+        default=PACKAGE_ROOT / "assets" / "v6_llm_results.png",
+    )
+    plot_llm.add_argument("--prefix", type=str, default="v6")
+    plot_llm.set_defaults(func=handle_eval_plot_llm)
+
     return parser
 
 
@@ -736,6 +766,29 @@ def generate_train_parser() -> argparse.ArgumentParser:
         "--no-duplicate-aware-infonce",
         action="store_true",
         help="Disable masking off-diagonal duplicate normalized dialogue texts in InfoNCE.",
+    )
+    parser.add_argument(
+        "--visual-dim",
+        type=int,
+        default=0,
+        help="Orthogonal visual subspace width d_V for direct-sum R^{d_V} (+) R^{1024} (0=shared).",
+    )
+    parser.add_argument(
+        "--w-ortho-zero",
+        type=float,
+        default=1.0,
+        help="Weight forcing masked panels to zero in SONAR subspace when --visual-dim > 0.",
+    )
+    parser.add_argument(
+        "--w-vis-inv",
+        type=float,
+        default=1.0,
+        help="Weight enforcing text-invariance in the visual subspace when --visual-dim > 0.",
+    )
+    parser.add_argument(
+        "--compile",
+        action="store_true",
+        help="Enable torch.compile on encode_panel and predict_dialogue during CUDA training.",
     )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--log-every", type=int, default=50)

@@ -16,6 +16,7 @@ from cd_jepa.losses import (
     sigreg_loss,
 )
 from cd_jepa.model import CDJepaConfig, CDJepaModel
+from cd_jepa.train import TrainConfig, compute_batch_losses
 
 
 class DummyVisionBackbone(nn.Module):
@@ -141,3 +142,78 @@ def test_normalize_dialogue_key() -> None:
     assert normalize_dialogue_key("  WHAT...  ") == "what"
     assert normalize_dialogue_key("Don't move!") == "don t move"
     assert normalize_dialogue_key("!!!") == "!!!"
+
+
+def test_direct_sum_orthogonal_subspaces_and_loss(tmp_path: Path) -> None:
+    torch.manual_seed(0)
+    cfg = CDJepaConfig(
+        sonar_dim=64,
+        visual_dim=48,
+        predictor_dim=32,
+        predictor_layers=2,
+        predictor_heads=4,
+        sonar_scale=0.006,
+    )
+    model = CDJepaModel(config=cfg, vision_backbone=DummyVisionBackbone(32, 16), vision_dim=32)
+    assert model.is_direct_sum()
+
+    imgs = torch.randn(4, 3, 16, 16)
+    e_panel, patches = model.encode_panel(imgs)
+    assert e_panel.shape == (4, 112)
+    v_part, t_part = model.split_panel_emb(e_panel)
+    assert v_part.shape == (4, 48)
+    assert t_part.shape == (4, 64)
+
+    # Embedded SONAR vectors are strictly orthogonal to pure visual-subspace vectors.
+    v_only = torch.cat([v_part, torch.zeros_like(t_part)], dim=-1)
+    s_only = model.embed_sonar_in_panel_space(torch.randn(4, 64))
+    assert torch.allclose((v_only * s_only).sum(dim=-1), torch.zeros(4), atol=1e-6)
+
+    batch = {
+        "img_unmasked": torch.randn(4, 3, 16, 16),
+        "img_single_masked": torch.randn(4, 3, 16, 16),
+        "img_all_masked": torch.randn(4, 3, 16, 16),
+        "box_norm": torch.tensor(
+            [
+                [0.1, 0.1, 0.5, 0.5],
+                [0.2, 0.2, 0.6, 0.6],
+                [0.0, 0.0, 0.4, 0.4],
+                [0.3, 0.3, 0.8, 0.8],
+            ]
+        ),
+        "target_sonar": torch.randn(4, 64) * 0.006,
+        "panel_sonar_sum": torch.randn(4, 64) * 0.006,
+        "siglip_ref": torch.randn(4, 32),
+        "num_bubbles": torch.tensor([1, 2, 1, 3], dtype=torch.long),
+        "text_group_id": torch.tensor([1, 2, 3, 4], dtype=torch.long),
+    }
+    train_cfg = TrainConfig(
+        processed_dir=tmp_path,
+        output_dir=tmp_path / "out",
+        visual_dim=48,
+        pred_reg="infonce",
+    )
+    loss, stats = compute_batch_losses(model, batch, train_cfg, torch.device("cpu"))
+    loss.backward()
+    assert loss.item() > 0.0
+    assert stats["vis_inv"] >= 0.0
+    assert stats["ortho_zero"] > 0.0
+    assert stats["t_masked_norm"] > 0.0
+
+    parser = generate_cli()
+    args = parser.parse_args(
+        [
+            "train",
+            "--visual-dim",
+            "768",
+            "--w-ortho-zero",
+            "1.5",
+            "--w-vis-inv",
+            "0.8",
+            "--compile",
+        ]
+    )
+    assert args.visual_dim == 768
+    assert args.w_ortho_zero == 1.5
+    assert args.w_vis_inv == 0.8
+    assert args.compile is True
