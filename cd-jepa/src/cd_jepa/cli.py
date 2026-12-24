@@ -281,6 +281,9 @@ def handle_eval_joint(args: argparse.Namespace) -> None:
         splits=tuple(args.splits),
         batch_size=args.batch_size,
         num_workers=args.num_workers,
+        context_subdir=args.context_subdir,
+        patch_cache=args.patch_cache,
+        gen_eval_count=args.gen_eval_count,
     )
 
 
@@ -756,7 +759,7 @@ def generate_eval_cli() -> argparse.ArgumentParser:
 
     eval_joint = subparsers.add_parser(
         "joint",
-        help="Evaluate a v8 jointly trained encoder and decoder: perplexity and retrieval.",
+        help="Evaluate a v8 jointly trained encoder and decoder (PPL, retrieval, SONAR).",
     )
     eval_joint.add_argument("--checkpoint", type=Path, required=True)
     eval_joint.add_argument("--processed-dir", type=Path, default=DEFAULT_DATA_DIR / "processed")
@@ -764,6 +767,9 @@ def generate_eval_cli() -> argparse.ArgumentParser:
     eval_joint.add_argument("--splits", nargs="+", default=list(EVAL_SPLITS))
     eval_joint.add_argument("--batch-size", type=int, default=32)
     eval_joint.add_argument("--num-workers", type=int, default=4)
+    eval_joint.add_argument("--context-subdir", type=str, default=None)
+    eval_joint.add_argument("--patch-cache", type=Path, default=None)
+    eval_joint.add_argument("--gen-eval-count", type=int, default=0)
     eval_joint.set_defaults(func=handle_eval_joint)
 
     plot_llm = subparsers.add_parser(
@@ -983,8 +989,10 @@ def generate_train_joint_parser() -> argparse.ArgumentParser:
         flag = "--" + f.name.replace("_", "-")
         if f.name in ("processed_dir", "backbone_checkpoint", "output_dir"):
             continue
-        if f.name == "predictor_checkpoint":
+        if f.name in ("predictor_checkpoint", "patch_cache"):
             parser.add_argument(flag, type=Path, default=None)
+        elif f.name == "context_subdir":
+            parser.add_argument(flag, type=str, default=None)
         elif isinstance(f.default, bool):
             parser.add_argument(flag, action="store_true")
         else:

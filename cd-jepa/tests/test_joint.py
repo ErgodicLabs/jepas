@@ -197,6 +197,67 @@ def test_train_and_eval_joint(
     metrics = run_eval_joint(best, tmp_path, tmp_path / "eval_out", num_workers=0, batch_size=2)
     assert set(metrics["ppl"]) == set(SPLITS[1:])
     assert set(metrics["retrieval"]) == set(SPLITS[1:])
+    assert (tmp_path / "eval_out" / "eval_joint_page_strip.png").exists()
+
+
+def test_train_joint_frozen_cache_and_projector_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_data(tmp_path)
+    encoder_path, predictor_path, llm_id = write_models(tmp_path)
+    from cd_jepa import train_joint as tj
+    from cd_jepa.page_context import run_build_page_context, run_cache_panel_patches
+
+    run_build_page_context(
+        encoder_path, tmp_path, batch_size=4, num_workers=0, context_subdir="page_context_ortho"
+    )
+    patch_cache = run_cache_panel_patches(
+        encoder_path,
+        tmp_path,
+        patch_pool=2,
+        batch_size=4,
+        num_workers=0,
+        context_subdir="page_context_ortho",
+    )
+    cfg = JointTrainConfig(
+        processed_dir=tmp_path,
+        backbone_checkpoint=encoder_path,
+        output_dir=tmp_path / "run_r0",
+        predictor_checkpoint=predictor_path,
+        context_subdir="page_context_ortho",
+        patch_cache=patch_cache,
+        unfreeze_layers=0,
+        llm_model_id=llm_id,
+        epochs=2,
+        batch_size=2,
+        grad_accum=2,
+        num_workers=0,
+        lora_rank=0,
+    )
+    best = run_train_joint(cfg)
+    payload = torch.load(best, map_location="cpu", weights_only=False)
+    assert payload["trainable_state"]["lora"] == {}
+    assert not (tmp_path / "run_r0" / "page_context").exists()
+
+    def fake_sonar(texts: list[str], **_kwargs: object) -> torch.Tensor:
+        g = torch.Generator().manual_seed(0)
+        return torch.randn((len(texts), SONAR_DIM), generator=g)
+
+    monkeypatch.setattr(tj, "encode_sonar_texts", fake_sonar)
+    metrics = run_eval_joint(
+        best,
+        tmp_path,
+        tmp_path / "eval_r0",
+        num_workers=0,
+        batch_size=2,
+        context_subdir="page_context_ortho",
+        patch_cache=patch_cache,
+        gen_eval_count=2,
+    )
+    assert set(metrics["ppl"]) == set(SPLITS[1:])
+    assert not (tmp_path / "eval_r0" / "eval_page_context").exists()
+    assert (tmp_path / "eval_r0" / "eval_joint_page_strip.png").exists()
+    assert "homo_roundtrip_cos" in metrics["ppl"]["manga_val"]["bidirectional_infill"]
 
 
 def test_cli_parses_train_joint() -> None:
@@ -210,10 +271,20 @@ def test_cli_parses_train_joint() -> None:
             "--unfreeze-layers",
             "4",
             "--train-predictor",
+            "--compile-model",
+            "--context-subdir",
+            "page_context_ortho",
+            "--lora-rank",
+            "0",
         ]
     )
     assert args.func is handle_train_joint
     assert args.unfreeze_layers == 4
     assert args.train_predictor is True
+    assert args.compile_model is True
+    assert args.context_subdir == "page_context_ortho"
+    assert args.lora_rank == 0
     assert args.grad_checkpoint is False
     assert args.lr_encoder == 1e-6
+    assert args.jepa_batch_size == 32
+    assert args.pred_loss_mode == "queue_infonce"
