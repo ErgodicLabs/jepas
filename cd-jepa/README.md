@@ -172,6 +172,10 @@ $$\mathcal{L} = \mathcal{L}_{\text{homo}} + \lambda_{\text{sig}}\,\text{SIGReg}\
 
 `train`, `train-page`, `train-flow`, and `train-llm` mirror their `step_losses.jsonl` and `metrics.jsonl` records to a [Runtrack](https://github.com/hmmrlabs/runtrack) server when `RUNTRACK_URL` is set, for example `RUNTRACK_URL=http://127.0.0.1:8765 uv run cdjepa train-flow ...`. Each run goes to project `cd-jepa`, named after its output directory, with the training config. Step records use the global step and a `step/` prefix; epoch records use the epoch number, with nested names joined by `/`. NaN, infinite, and non-numeric values stay in the JSONL files only. With `RUNTRACK_URL` unset nothing changes; with it set, an unreachable server stops the run.
 
+## v8: Joint Encoder and LLM Training (in progress)
+
+`train-joint` lets the dialogue loss update the last blocks of the v7 encoder and adds the page-context predictor's guess to the Qwen3-4B prefix. It has not been run on real data yet; the four planned runs and their commands are in [v8 joint training](./docs/v8-joint-training.md).
+
 ## Roadmap Beyond v6
 
 * **Frozen-LLM / Low-Rank Ablation & v4-Guided Conditioning:** Compare projector-only (`lora_rank = 0`) vs. LoRA decoding to remove manga character priors on zero-shot Western comics, and feed v4's `PageContextPredictor` SONAR prediction as an explicit conditioning token into `JepaPrefixProjector`.
