@@ -4,7 +4,8 @@ PAPERS = \
 	v3-scaled-homomorphic \
 	v4-page-context \
 	v5-rectified-flow \
-	v6-vljepa-llm-readout
+	v6-vljepa-llm-readout \
+	v7-orthogonal-direct-sum
 
 BUILD_DIR = build
 

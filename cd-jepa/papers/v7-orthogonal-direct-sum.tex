@@ -1,0 +1,147 @@
+\documentclass[11pt]{article}
+\input{preamble}
+
+\title{CD-JEPA v7: Orthogonal Direct-Sum Factorization ($\R^{768} \oplus \R^{1024}$), Pretrained Dual Poolers, and Factorized Page-Context Prediction}
+\author{ErgodicLabs}
+\date{CD-JEPA Technical Report Series --- Paper 7 of 7 (v7)}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+In CD-JEPA v1--v6, masked panel representations and frozen \textsc{SONAR} dialogue embeddings share a single 1,024-dimensional space.
+A singular-value decomposition probe of our scaled v3 encoder reveals severe subspace interference: unconstrained masked panel vectors pack \textbf{64.9\%} of their variance into \textsc{SONAR}'s top 32 principal components ($21\times$ random) and align more strongly with \textsc{SONAR} sentences ($\cos = 0.350$) than sentences align with each other ($0.239$), entangling artwork and dialogue inside every unmasked context panel.
+In \textbf{CD-JEPA v7}, we enforce exact linear orthogonality while keeping \textsc{SONAR} 100\% frozen via a direct-sum latent space $\mathcal{Z} = \R^{768}_{\mathrm{vis}} \oplus \R^{1024}_{\mathrm{SONAR}}$, where $\EV(I) = [v(I),\, t(I)]$ satisfies $v(\Iunm) = v(\Iall)$ (dialogue-invariant artwork) and $t(\Iall) = 0$, $t(\Iunm) = \sum_j \ES(t_j)$ (additive dialogue directly in frozen \textsc{SONAR} space).
+Through controlled ablations on 3 manga shards, we show that a single shared attention pooler plus unnormalized MSE invariance causes norm collapse and degrades unmasked visual alignment ($0.272$), while random-initialized dual poolers discard \textsc{SigLIP2}'s pretrained OCR priors.
+Cloning \textsc{SigLIP2}'s pretrained attention pooling head into two independent heads (\texttt{visual\_pool}, \texttt{sonar\_pool}) paired with scale-free cosine visual invariance (\texttt{v1\_ortho\_dual\_pool}) restores strong homomorphic alignment (\textbf{82.4\%} \texttt{manga\_val}, \textbf{78.5\%} \texttt{manga\_test}, \textbf{66.2\%} zero-shot \texttt{comix\_test} after 3 epochs), unlocks \textbf{78.6\%--80.5\%} mask-free single-image dialogue readout without subtraction ($t(\Iall)$ norm ratio $0.047$--$0.052$), and maintains near-perfect visual invariance ($0.997$--$0.999$) with $2.7\times$ higher effective rank ($202.6$ vs.\ $75.5$) and $0.843$--$0.869$ unmasked visual anchoring.
+In an apples-to-apples 8-epoch head-to-head \texttt{PageContextPredictor} A/B feeding factorized 1,792-dim $[v_p, t_p]$ vs.\ shared 1,024-dim embeddings on identical 3-shard data, orthogonal factorization delivers a consistent $+1.1$ to $+1.7$ pp pure-visual \texttt{silent\_page} lift on every split and wins \textbf{every context-ful mode zero-shot on unseen color Western comics} (\texttt{comix\_val} $+1.3$ to $+3.8$ pp; \texttt{comix\_test} \textbf{33.9\%} R@1, \textbf{84.1\%} R@5, \textbf{12.0\%} 1-in-50 --- surpassing even 13-shard v4).
+\end{abstract}
+
+\section{Introduction and Subspace Interference Probe}
+In v1--v6, adding $\EV(\Iall)$ and $\ES(t_i)$ inside a shared $\R^{1024}$ space works well for pairwise subtraction ($\EV(\Iunm) - \EV(\Ising{i})$), but carries two structural costs:
+(1)~an unmasked panel embedding $\EV(\Iunm)$ mixes artwork and text into the same 1,024 coordinates, preventing mask-free single-image text readout and forcing downstream page-context predictors (v4, v6) to disentangle entangled context tokens; and
+(2)~a frozen \textsc{SONAR} space already occupies most of $\R^{1024}$ (effective rank $435.6$ on \texttt{processed\_v3}; $d_{90}=546$, $d_{95}=692$, $d_{99}=898$).
+
+Projecting our unconstrained v3 masked panel embeddings $\EV(\Iall)$ onto the principal axes of \textsc{SONAR} on \texttt{manga\_val} exposes severe overlap: \textbf{64.9\%} of $\EV(\Iall)$ variance falls inside \textsc{SONAR}'s top 32 principal components ($21\times$ uniform random) and \textbf{79.8\%} inside the top 128 PCs, with mean $\cos(\EV(\Iall), \ES(t)) = 0.350 > \cos(\ES(t), \ES(t')) = 0.239$.
+Because \textsc{SONAR} is nearly full-rank inside $\R^{1024}$, carving a disjoint visual subspace inside $\R^{1024}$ would require distorting frozen \textsc{SONAR}.
+Instead, we embed both modalities in the orthogonal direct sum $\mathcal{Z} = \R^{768}_{\mathrm{vis}} \oplus \R^{1024}_{\mathrm{SONAR}}$, preserving Meta's frozen \textsc{SONAR} coordinates identically.
+
+\section{Orthogonal Direct-Sum Formulation}
+We factorize the vision encoder output into $\EV(I) = [v(I),\, t(I)] \in \R^{768} \oplus \R^{1024}$ and embed dialogue vectors as $[0,\, \ES(t_i)] \in \R^{768} \oplus \R^{1024}$.
+By construction, $\langle [v, 0],\, [0, t] \rangle = 0$ identically, and the additive homomorphic identity splits into two decoupled algebraic laws:
+\begin{align}
+  v(\Iunm) &= v(\Ising{i}) = v(\Iall), && \text{(dialogue-invariant artwork)} \\
+  t(\Iall) &= 0, && \text{(zero-text anchoring)} \\
+  t(\Iunm) &= t(\Ising{i}) + \ES(t_i) = \sum_{j=1}^{k} \ES(t_j). && \text{(mask-free additive \textsc{SONAR})}
+\end{align}
+We add two targeted terms to the v1 objective:
+(i)~zero-text anchoring $\mathcal{L}_{\mathrm{zero}} = \mse(\tilde{t}(\Iall),\, 0)$ ($w_{\mathrm{zero}}=0.5$), driving the \textsc{SONAR} half to zero whenever all bubbles are masked; and
+(ii)~visual invariance $\mathcal{L}_{\mathrm{inv}}$ ($w_{\mathrm{inv}}=1.0$) matching $v(\Iunm)$ and $v(\Ising{i})$ to $v(\Iall)$ while anchoring $v(\Iall)$ to frozen \textsc{SigLIP2} via $\sigreg$ and pairwise cosine similarity.
+
+\paragraph{Architectural Ablations: Solving Pooler Tug-of-War and Norm Collapse.}
+Three design iterations isolated two critical failure modes:
+\begin{enumerate}
+  \item \textbf{Single pooler + unnormalized MSE invariance} (\texttt{v1\_ortho\_direct\_sum}): Feeding both $v$ and $t$ from \textsc{SigLIP2}'s single shared attention pooler creates a direct tug-of-war (one branch wants to erase text, the other wants to read text), while unnormalized $\mse(v(\Iunm), v(\Iall))$ shrinks $\|v\|$ to cheat the loss (\texttt{e\_masked\_std} drops to $0.010$). Unmasked visual anchoring falls to $0.272$ and zero-shot \texttt{comix\_test} HOMO R@1 drops to $38.1\%$.
+  \item \textbf{Random-init dual poolers:} Replacing the shared pooler with two randomly initialized attention poolers throws away \textsc{SigLIP2}'s pretrained text-reading weights, stalling Epoch~2 \texttt{manga\_val} HOMO R@1 at $29.2\%$.
+  \item \textbf{Cloned pretrained dual poolers + cosine invariance} (\texttt{v1\_ortho\_dual\_pool}): We initialize \texttt{visual\_pool} and \texttt{sonar\_pool} by cloning \textsc{SigLIP2}'s pretrained \texttt{vision\_model.head} (optimized at $\min(\mathrm{lr}_{\mathrm{head}}, 5\times 10^{-5})$) and replace MSE visual invariance with scale-free $1 - \cos(v(\Iunm), v(\Iall))$. Combined with a fused 3-view forward pass, TF32, fused CUDA AdamW, and \texttt{torch.compile}, 3-epoch training runs in 34.5 minutes total.
+\end{enumerate}
+
+\section{Results}
+Figure~\ref{fig:v7_results} and Tables~\ref{tab:v7_enc}--\ref{tab:v7_page} summarize the controlled 3-shard encoder ablation and the apples-to-apples 8-epoch \texttt{PageContextPredictor} A/B comparing factorized 1,792-dim $[v_p, t_p]$ context tokens against shared 1,024-dim \texttt{v1\_infonce} context tokens, complemented by qualitative decodes in Figures~\ref{fig:v7_qual_enc}--\ref{fig:v7_qual_page}.
+Cloned pretrained dual poolers with cosine visual invariance recover $+9.1$ to $+28.1$ pp HOMO R@1 over single-pool orthogonal training while lifting unmasked visual anchoring from $0.272 \to \mathbf{0.843}$ (\texttt{manga\_test}) and $0.397 \to \mathbf{0.785}$ (\texttt{comix\_test}), and deliver consistent zero-shot gains across every context-ful page-prediction mode on unseen color Western comics.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{../assets/v7_ortho_results.png}
+  \caption{CD-JEPA v7 summary: (left) 3-shard, 3-epoch encoder ablation; (center) subspace disentanglement geometry comparing single-pool vs.\ cloned pretrained dual-pool; (right) head-to-head 8-epoch page-context A/B on zero-shot color Western comics.}
+  \label{fig:v7_results}
+\end{figure}
+
+\begin{table}[t]
+  \centering
+  \caption{Controlled 3-shard, 3-epoch encoder ablation comparing shared $\R^{1024}$ (\texttt{v1\_infonce}), single-pool orthogonal (\texttt{v1\_ortho\_direct\_sum}), and cloned pretrained dual-pool orthogonal (\texttt{v1\_ortho\_dual\_pool}).}
+  \label{tab:v7_enc}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{llccccccc}
+    \toprule
+    Split & Model & HOMO 1-in-10 & HOMO 1-in-50 & No-Mask 1-Bub & PRED 1-in-10 & Eff.\ Rank & $v_{\mathrm{unm}}$ Anchor & $v_{\mathrm{inv}}$ / $t_{\mathrm{zero}}$ \\
+    \midrule
+    \texttt{manga\_val}
+      & Shared \texttt{v1\_infonce} & \textbf{0.890} & \textbf{0.763} & --- & \textbf{0.316} & 75.9 & --- & --- \\
+      & Ortho Single-Pool & 0.712 & 0.472 & 0.693 & 0.282 & \textbf{283.7} & 0.277 & 0.775 / 0.059 \\
+      & \textbf{Ortho Dual-Pool (v7)} & 0.824 & 0.627 & \textbf{0.805} & 0.292 & 205.1 & \textbf{0.869} & \textbf{0.998 / 0.047} \\
+    \midrule
+    \texttt{manga\_test}
+      & Shared \texttt{v1\_infonce} & \textbf{0.871} & \textbf{0.728} & --- & \textbf{0.295} & 75.5 & --- & --- \\
+      & Ortho Single-Pool & 0.694 & 0.459 & 0.677 & 0.251 & \textbf{269.1} & 0.272 & 0.757 / 0.067 \\
+      & \textbf{Ortho Dual-Pool (v7)} & 0.785 & 0.593 & \textbf{0.786} & 0.267 & 202.6 & \textbf{0.843} & \textbf{0.997 / 0.052} \\
+    \midrule
+    \texttt{comix\_test} (0-shot)
+      & Shared \texttt{v1\_infonce} & \textbf{0.831} & \textbf{0.588} & --- & 0.265 & 105.4 & --- & --- \\
+      & Ortho Single-Pool & 0.381 & 0.141 & 0.309 & 0.216 & \textbf{219.1} & 0.397 & 0.771 / --- \\
+      & \textbf{Ortho Dual-Pool (v7)} & 0.662 & 0.380 & \textbf{0.500} & \textbf{0.266} & 176.3 & \textbf{0.785} & \textbf{0.993} / 0.158 \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\begin{table}[t]
+  \centering
+  \caption{Head-to-head 8-epoch \texttt{PageContextPredictor} A/B on identical 3-shard data comparing factorized 1,792-dim $[v_p, t_p]$ (\texttt{v4\_page\_ortho\_3shard}) vs.\ shared 1,024-dim (\texttt{v4\_page\_shared\_3shard}).}
+  \label{tab:v7_page}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{llccccc}
+    \toprule
+    Split & Mode & Shared R@1 (10) & \textbf{Ortho R@1 (10)} & $\Delta$ R@1 & Shared / \textbf{Ortho} R@5 (10) & Shared / \textbf{Ortho} R@1 (50) \\
+    \midrule
+    \texttt{manga\_val}
+      & \texttt{blind\_single} & 0.494 & \textbf{0.500} & $+0.6$ pp & 0.928 / \textbf{0.940} & \textbf{0.231} / 0.219 \\
+      & \texttt{silent\_page} & 0.502 & \textbf{0.511} & $+0.9$ pp & 0.931 / \textbf{0.942} & 0.234 / 0.234 \\
+      & \texttt{causal\_context} & 0.546 & 0.546 & $0.0$ pp & 0.948 / \textbf{0.951} & \textbf{0.262} / 0.261 \\
+      & \texttt{bidirectional\_infill} & \textbf{0.576} & 0.573 & $-0.3$ pp & 0.953 / \textbf{0.957} & 0.280 / \textbf{0.287} \\
+    \midrule
+    \texttt{manga\_test}
+      & \texttt{blind\_single} & \textbf{0.487} & 0.483 & $-0.4$ pp & 0.933 / \textbf{0.935} & \textbf{0.200} / 0.195 \\
+      & \texttt{silent\_page} & 0.493 & \textbf{0.494} & $+0.1$ pp & 0.936 / \textbf{0.939} & 0.207 / \textbf{0.211} \\
+      & \texttt{causal\_context} & \textbf{0.550} & 0.538 & $-1.2$ pp & 0.951 / \textbf{0.953} & \textbf{0.246} / 0.241 \\
+      & \texttt{bidirectional\_infill} & \textbf{0.577} & 0.563 & $-1.4$ pp & 0.958 / \textbf{0.959} & \textbf{0.270} / 0.268 \\
+    \midrule
+    \texttt{comix\_val} (0-shot)
+      & \texttt{blind\_single} & 0.223 & \textbf{0.261} & $\mathbf{+3.8}$ pp & 0.739 / \textbf{0.797} & 0.073 / \textbf{0.081} \\
+      & \texttt{silent\_page} & 0.241 & \textbf{0.276} & $\mathbf{+3.5}$ pp & 0.749 / \textbf{0.792} & 0.081 / \textbf{0.084} \\
+      & \texttt{causal\_context} & 0.296 & \textbf{0.314} & $\mathbf{+1.8}$ pp & 0.782 / \textbf{0.828} & 0.081 / \textbf{0.101} \\
+      & \texttt{bidirectional\_infill} & 0.309 & \textbf{0.322} & $\mathbf{+1.3}$ pp & 0.785 / \textbf{0.808} & 0.094 / \textbf{0.096} \\
+    \midrule
+    \texttt{comix\_test} (0-shot)
+      & \texttt{blind\_single} & \textbf{0.292} & 0.289 & $-0.3$ pp & 0.783 / \textbf{0.800} & \textbf{0.081} / 0.077 \\
+      & \texttt{silent\_page} & 0.291 & \textbf{0.306} & $\mathbf{+1.5}$ pp & 0.785 / \textbf{0.809} & 0.082 / \textbf{0.092} \\
+      & \texttt{causal\_context} & 0.325 & \textbf{0.336} & $\mathbf{+1.1}$ pp & 0.803 / \textbf{0.825} & 0.099 / \textbf{0.102} \\
+      & \texttt{bidirectional\_infill} & 0.333 & \textbf{0.339} & $\mathbf{+0.6}$ pp & 0.809 / \textbf{0.841} & 0.102 / \textbf{0.120} \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth,height=0.84\textheight,keepaspectratio]{../assets/v7_ortho_dual_pool_qualitative.png}
+  \caption{Qualitative norm-matched \textsc{SONAR} decodes for \texttt{v1\_ortho\_dual\_pool/best.pt}, including zero-mask single-image readout (\texttt{NO-MASK}) directly from $t(\Iunm)$ without subtraction.}
+  \label{fig:v7_qual_enc}
+\end{figure}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth,height=0.84\textheight,keepaspectratio]{../assets/v7_page_ortho_qualitative.png}
+  \caption{Qualitative four-mode page-context decodes for \texttt{v4\_page\_ortho\_3shard/best.pt} conditioned on factorized $[v_p, t_p]$ context embeddings (target panels fully masked).}
+  \label{fig:v7_qual_page}
+\end{figure}
+
+\section{Discussion and Implications}
+\begin{enumerate}
+  \item \textbf{Orthogonal direct-sum factorization yields a clean zero-shot cross-domain advantage.} On unseen color Western comics, \texttt{v4\_page\_ortho\_3shard} beats the shared-space control on \textbf{every context-ful mode} across both \texttt{comix\_val} ($+1.3$ to $+3.8$ pp) and \texttt{comix\_test} (\textbf{33.9\%} R@1, \textbf{84.1\%} R@5, \textbf{12.0\%} 1-in-50 --- exceeding 13-shard \texttt{v4\_page\_context}'s $32.5\%$ / $79.7\%$ using $4.3\times$ less training data).
+  \item \textbf{Disentangled visual context makes \texttt{silent\_page} work reliably.} Because $v_p$ retains $2.7\times$ higher effective rank ($202.6$ vs.\ $75.5$) and $0.843$--$0.869$ \textsc{SigLIP2} anchoring with zero \textsc{SONAR} interference, adding masked neighbor panels lifts R@1 by $+1.1$ to $+1.7$ pp over \texttt{blind\_single} on all four splits (vs.\ $-0.1$ pp on \texttt{comix\_test} for shared embeddings).
+  \item \textbf{Mask-free readout works without subtraction.} Single-image $t(\Iunm)$ matches pairwise subtraction $t(\Iunm) - t(\Ising{i})$ on single-bubble manga panels ($78.6\%$ vs.\ $78.5\%$ on \texttt{manga\_test}; $80.5\%$ on \texttt{manga\_val}) because $t(\Iall)$ stays within $5\%$ of zero.
+  \item \textbf{Closing the remaining in-domain gap.} On \texttt{manga\_test} \texttt{causal}/\texttt{infill}, \texttt{v4\_page\_\allowbreak ortho\_3shard} trails shared by $1.2$--$1.4$ pp because 3-epoch \texttt{v1\_ortho\_\allowbreak dual\_pool} ($78.5\%$ HOMO) still has slightly noisier $t_p$ dialogue vectors than 3-epoch \texttt{v1\_infonce} ($87.1\%$) and had not converged at Epoch~3. Scaling dual-pool orthogonal training to all 13 shards (\texttt{processed\_v3}) and feeding its factorized $[v_p, t_p]$ representations into v6's VL-JEPA LLM readout is the natural next step.
+\end{enumerate}
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+\end{document}
