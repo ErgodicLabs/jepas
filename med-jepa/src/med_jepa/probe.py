@@ -44,6 +44,7 @@ DEFAULT_ENCODERS = (
     "facebook/dinov2-base",
 )
 RIDGE_LAMBDAS = [10.0**k for k in range(-1, 7)]
+WIDE_LAMBDAS = [10.0 ** (k / 2) for k in range(-6, 17)]  # 1e-3 to 1e8, half decades
 
 
 @dataclass
@@ -118,18 +119,32 @@ def ridge_predict(model: tuple[np.ndarray, ...], x: np.ndarray) -> np.ndarray:
     return ((x - x_mean) / x_std) @ w + y_mean
 
 
-def choose_ridge(x: np.ndarray, y: np.ndarray, cells: list[str], seed: int):
-    """Pick the penalty on samples of 20% of the training cells held out, then refit on all."""
+def choose_ridge(
+    x: np.ndarray,
+    y: np.ndarray,
+    cells: list[str],
+    seed: int,
+    lambdas: list[float] = RIDGE_LAMBDAS,
+    criterion: str = "cosine",
+):
+    """Pick the penalty on samples of 20% of the training cells held out, then refit on all.
+    `criterion` is the held-out mean centred cosine, or recall at 1 (`r1`) among the held-out
+    samples."""
     names = sorted(set(cells))
     rng = np.random.default_rng(seed)
     rng.shuffle(names)
     held = set(names[: max(1, len(names) // 5)])
     val = np.array([c in held for c in cells])
+    val_cells = [c for c, v in zip(cells, val, strict=True) if v]
     centre = y[~val].mean(0)
     scores = {}
-    for lam in RIDGE_LAMBDAS:
+    for lam in lambdas:
         model = fit_ridge(x[~val], y[~val], lam)
-        scores[lam] = float(cosine(ridge_predict(model, x[val]) - centre, y[val] - centre).mean())
+        queries, targets = ridge_predict(model, x[val]) - centre, y[val] - centre
+        if criterion == "r1":
+            scores[lam] = retrieval(queries, targets, val_cells)["r1"]
+        else:
+            scores[lam] = float(cosine(queries, targets).mean())
     best = max(scores, key=lambda lam: scores[lam])
     return fit_ridge(x, y, best), best, scores
 
@@ -151,6 +166,18 @@ def evaluate(train_vecs, test_vecs, train_cells: list[str], test_samples, seed: 
         train_vecs["full"], train_vecs["only_a"], train_cells, seed
     )
     ridge_pair, lam_pair, _ = choose_ridge(pair_train, train_vecs["only_a"], train_cells, seed)
+    extra, extra_lambdas = {}, {}
+    for suffix, criterion in [("wide", "cosine"), ("r1", "r1")]:
+        for kind, x_train, x_test in [
+            ("full", train_vecs["full"], test_vecs["full"]),
+            ("pair", pair_train, pair_test),
+        ]:
+            model, lam, _ = choose_ridge(
+                x_train, train_vecs["only_a"], train_cells, seed, WIDE_LAMBDAS, criterion
+            )
+            extra[f"ridge_{kind}_{suffix}"] = ridge_predict(model, x_test) - mu
+            extra_lambdas[f"{kind}_{suffix}"] = lam
+    print(f"seed {seed} ridge penalties:", {"full": lam_full, "pair": lam_pair, **extra_lambdas})
     full, without, only = test_vecs["full"], test_vecs["without_a"], test_vecs["only_a"]
     spaces = {
         "centred": (
@@ -161,13 +188,14 @@ def evaluate(train_vecs, test_vecs, train_cells: list[str], test_samples, seed: 
                 "without_a": without - mu,
                 "ridge_full": ridge_predict(ridge_full, full) - mu,
                 "ridge_pair": ridge_predict(ridge_pair, pair_test) - mu,
+                **extra,
             },
         ),
         "raw": (only, {"full": full, "subtract": full - without, "without_a": without}),
     }
     bins = np.array([b for b, _ in test_samples])
     cells = [s.cell_a for _, s in test_samples]
-    result: dict = {"ridge_lambda": {"full": lam_full, "pair": lam_pair}}
+    result: dict = {"ridge_lambda": {"full": lam_full, "pair": lam_pair, **extra_lambdas}}
     for name in [bin_name(b) for b in BINS] + ["all"]:
         keep = np.ones(len(bins), bool) if name == "all" else bins == name
         kept_cells = [c for c, k in zip(cells, keep, strict=True) if k]
@@ -275,7 +303,11 @@ def run_probe(cfg: ProbeConfig) -> dict:
         "encoders": {},
     }
     for model_id in cfg.encoders:
-        encoder = FrozenEncoder(model_id, cfg.device)
+        try:
+            encoder = FrozenEncoder(model_id, cfg.device)
+        except OSError as error:  # a gated model this environment cannot download
+            print(f"SKIPPED {model_id}: {error}")
+            continue
         name = short_name(model_id)
         per_seed = []
         for seed in cfg.seeds:
