@@ -729,15 +729,12 @@ def run_train_joint(cfg: JointTrainConfig) -> Path:
 
             is_opt_step = batch_idx % cfg.grad_accum == 0 or batch_idx == len(loader)
             if is_opt_step:
-                # Run one full bfloat16 JEPA guardrail batch per optimizer step for stable
-                # InfoNCE / SIGReg / visual-anchor batch statistics without fp32 overhead.
+                # Run one full JEPA guardrail batch per optimizer step (compute_batch_losses
+                # internally runs the vision forward in bfloat16 and loss/rank math in fp32).
                 if jepa_batches is not None:
-                    with torch.amp.autocast(
-                        device_type=device.type, dtype=torch.bfloat16, enabled=use_amp
-                    ):
-                        jepa_total, _ = compute_batch_losses(
-                            encoder, next(jepa_batches), jepa_cfg, device
-                        )
+                    jepa_total, _ = compute_batch_losses(
+                        encoder, next(jepa_batches), jepa_cfg, device
+                    )
                     (cfg.jepa_weight * jepa_total).backward()
                     jepa_totals.append(float(jepa_total.detach().item()))
 
