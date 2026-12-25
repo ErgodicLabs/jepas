@@ -3,16 +3,26 @@ overlapping cells, before any training?
 
 This is the cd-jepa homomorphism with a hidden cell in place of hidden dialogue. Every vector is
 measured relative to the same sample's empty background, `c(x) = E(x) - E(empty)`, so the shared
-background does not count twice in the sum. Queries are scored by retrieval: among the
-cell-only vectors `c(only_A)` of every test sample in the same overlap bin, does the query pick
-its own sample (instance) or at least a sample of the same source cell (identity)?
+background does not count twice in the sum.
+
+Every cell image also shares a large "a cell is present" component, so raw cosines are dominated
+by it. If `c(A) = v + a` and `c(A and B) = v + a + b`, then the sum is additive up to the offset
+`v`, which a trained projection absorbs. The main ("centred") scores therefore remove `mu`, the
+training-set mean of `c(only_A)`, from candidates and from queries that still carry it. Raw
+scores are kept for comparison.
+
+Queries are scored by retrieval: among the `c(only_A) - mu` vectors of every test sample in the
+same overlap bin, does the query pick its own sample (instance) or at least a sample of the same
+source cell (identity)?
 
 Queries:
-- `full`: `c(full)`, the overlapped image as is (no algebra).
+- `full`: `c(full) - mu`, the overlapped image as is (no algebra).
 - `subtract`: `c(full) - c(without_A)`, the cd-jepa algebraic recovery with no training.
-- `without_a`: `c(without_A)`, a control that should be at chance.
-- `ridge`: a linear predictor from `[c(full), c(without_A)]` to `c(only_A)`, fitted on cells
-  from other source images. It is the cheapest stand-in for a trained JEPA predictor.
+- `without_a`: `c(without_A) - mu`, a control that should be at chance.
+- `ridge_full`: a linear predictor from `c(full)` alone, fitted on other cells. This is the number
+  a trained hidden-cell predictor (E1) has to beat, since a real slide has no `without_A` view.
+- `ridge_pair`: a linear predictor from `[c(full), c(without_A)]`, an upper reference that uses
+  the oracle cell-removed view.
 """
 
 import json
@@ -22,17 +32,18 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from med_jepa.cells import Cell, load_pool, make_sample, split_by_image
+from med_jepa.cells import Cell, load_pool, make_sample, place, split_by_image
 from med_jepa.encoders import FrozenEncoder, short_name
 from med_jepa.tracking import tracked
 
+QUANTILES = [("p10", 0.1), ("median", 0.5), ("p90", 0.9)]
 BINS = [(0.0, 0.0), (0.05, 0.2), (0.2, 0.35), (0.35, 0.5), (0.5, 0.7)]
 DEFAULT_ENCODERS = (
     "google/siglip2-base-patch16-384",
     "google/siglip2-so400m-patch14-384",
     "facebook/dinov2-base",
 )
-RIDGE_LAMBDAS = [1e-2, 1e-1, 1.0, 10.0, 100.0, 1000.0]
+RIDGE_LAMBDAS = [10.0**k for k in range(-1, 7)]
 
 
 @dataclass
@@ -44,7 +55,7 @@ class ProbeConfig:
     test_per_bin: int = 200
     test_fraction: float = 0.4
     canvas: int = 384
-    seed: int = 0
+    seeds: list[int] = field(default_factory=lambda: [0, 1, 2])
     device: str = "cuda"
 
 
@@ -94,70 +105,130 @@ def retrieval(queries: np.ndarray, candidates: np.ndarray, cells: list[str]) -> 
     }
 
 
-def fit_ridge(
-    x: np.ndarray, y: np.ndarray, lam: float
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    mean, std = x.mean(0), x.std(0) + 1e-6
-    xs = (x - mean) / std
-    w = np.linalg.solve(xs.T @ xs + lam * np.eye(xs.shape[1]), xs.T @ y)
-    return w, mean, std
+def fit_ridge(x: np.ndarray, y: np.ndarray, lam: float) -> tuple[np.ndarray, ...]:
+    """Ridge regression on standardized inputs, with an intercept (the target mean)."""
+    x_mean, x_std, y_mean = x.mean(0), x.std(0) + 1e-6, y.mean(0)
+    xs = (x - x_mean) / x_std
+    w = np.linalg.solve(xs.T @ xs + lam * np.eye(xs.shape[1]), xs.T @ (y - y_mean))
+    return w, x_mean, x_std, y_mean
 
 
-def ridge_predict(model, x: np.ndarray) -> np.ndarray:
-    w, mean, std = model
-    return ((x - mean) / std) @ w
+def ridge_predict(model: tuple[np.ndarray, ...], x: np.ndarray) -> np.ndarray:
+    w, x_mean, x_std, y_mean = model
+    return ((x - x_mean) / x_std) @ w + y_mean
 
 
-def choose_ridge(x: np.ndarray, y: np.ndarray, seed: int):
-    """Pick the penalty on a 20% slice of the training samples, then refit on all of them."""
+def choose_ridge(x: np.ndarray, y: np.ndarray, cells: list[str], seed: int):
+    """Pick the penalty on samples of 20% of the training cells held out, then refit on all."""
+    names = sorted(set(cells))
     rng = np.random.default_rng(seed)
-    idx = rng.permutation(len(x))
-    cut = len(x) // 5
-    val, fit = idx[:cut], idx[cut:]
+    rng.shuffle(names)
+    held = set(names[: max(1, len(names) // 5)])
+    val = np.array([c in held for c in cells])
+    centre = y[~val].mean(0)
     scores = {}
     for lam in RIDGE_LAMBDAS:
-        model = fit_ridge(x[fit], y[fit], lam)
-        scores[lam] = float(cosine(ridge_predict(model, x[val]), y[val]).mean())
+        model = fit_ridge(x[~val], y[~val], lam)
+        scores[lam] = float(cosine(ridge_predict(model, x[val]) - centre, y[val] - centre).mean())
     best = max(scores, key=lambda lam: scores[lam])
     return fit_ridge(x, y, best), best, scores
 
 
-def evaluate(train_vecs, test_vecs, test_samples, seed: int) -> dict:
-    x_train = np.concatenate([train_vecs["full"], train_vecs["without_a"]], axis=1)
-    x_test = np.concatenate([test_vecs["full"], test_vecs["without_a"]], axis=1)
-    model, lam, lam_scores = choose_ridge(x_train, train_vecs["only_a"], seed)
-    queries = {
-        "full": test_vecs["full"],
-        "subtract": test_vecs["full"] - test_vecs["without_a"],
-        "without_a": test_vecs["without_a"],
-        "ridge": ridge_predict(model, x_test),
+def additivity(full: np.ndarray, without: np.ndarray, only: np.ndarray) -> dict[str, float]:
+    return {
+        "additivity_cosine": float(cosine(full, without + only).mean()),
+        "additivity_rel_error": float(
+            (np.linalg.norm(full - without - only, axis=1) / np.linalg.norm(full, axis=1)).mean()
+        ),
+    }
+
+
+def evaluate(train_vecs, test_vecs, train_cells: list[str], test_samples, seed: int) -> dict:
+    mu = train_vecs["only_a"].mean(0)
+    pair_train = np.concatenate([train_vecs["full"], train_vecs["without_a"]], axis=1)
+    pair_test = np.concatenate([test_vecs["full"], test_vecs["without_a"]], axis=1)
+    ridge_full, lam_full, _ = choose_ridge(
+        train_vecs["full"], train_vecs["only_a"], train_cells, seed
+    )
+    ridge_pair, lam_pair, _ = choose_ridge(pair_train, train_vecs["only_a"], train_cells, seed)
+    full, without, only = test_vecs["full"], test_vecs["without_a"], test_vecs["only_a"]
+    spaces = {
+        "centred": (
+            only - mu,
+            {
+                "full": full - mu,
+                "subtract": full - without,
+                "without_a": without - mu,
+                "ridge_full": ridge_predict(ridge_full, full) - mu,
+                "ridge_pair": ridge_predict(ridge_pair, pair_test) - mu,
+            },
+        ),
+        "raw": (only, {"full": full, "subtract": full - without, "without_a": without}),
     }
     bins = np.array([b for b, _ in test_samples])
     cells = [s.cell_a for _, s in test_samples]
-    result: dict = {"ridge_lambda": lam, "ridge_val_cosine": lam_scores}
+    result: dict = {"ridge_lambda": {"full": lam_full, "pair": lam_pair}}
     for name in [bin_name(b) for b in BINS] + ["all"]:
         keep = np.ones(len(bins), bool) if name == "all" else bins == name
-        target = test_vecs["only_a"][keep]
-        record: dict = {"n": int(keep.sum()), "chance_r1": 1.0 / int(keep.sum())}
-        record["additivity_cosine"] = float(
-            cosine(test_vecs["full"][keep], test_vecs["without_a"][keep] + target).mean()
-        )
-        record["additivity_rel_error"] = float(
-            (
-                np.linalg.norm(
-                    test_vecs["full"][keep] - test_vecs["without_a"][keep] - target, axis=1
-                )
-                / np.linalg.norm(test_vecs["full"][keep], axis=1)
-            ).mean()
-        )
         kept_cells = [c for c, k in zip(cells, keep, strict=True) if k]
-        for query, vectors in queries.items():
-            record[query] = {
-                "cosine": float(cosine(vectors[keep], target).mean()),
-                **retrieval(vectors[keep], target, kept_cells),
-            }
+        record: dict = {"n": int(keep.sum()), "chance_r1": 1.0 / int(keep.sum())}
+        record["raw"] = additivity(full[keep], without[keep], only[keep])
+        record["centred"] = additivity(full[keep] - mu, without[keep] - mu, only[keep] - mu)
+        for space, (target, queries) in spaces.items():
+            for query, vectors in queries.items():
+                record[space][query] = {
+                    "cosine": float(cosine(vectors[keep], target[keep]).mean()),
+                    **retrieval(vectors[keep], target[keep], kept_cells),
+                }
         result[name] = record
     return result
+
+
+def summarize(per_seed: list[dict]) -> dict:
+    """Mean and standard deviation over seeds of every centred number."""
+    out: dict = {}
+    for name in per_seed[0]:
+        if name == "ridge_lambda":
+            continue
+        out[name] = {}
+        for key, value in per_seed[0][name]["centred"].items():
+            if isinstance(value, dict):
+                out[name][key] = {
+                    metric: {
+                        "mean": float(np.mean([r[name]["centred"][key][metric] for r in per_seed])),
+                        "sd": float(np.std([r[name]["centred"][key][metric] for r in per_seed])),
+                    }
+                    for metric in value
+                }
+            else:
+                values = [r[name]["centred"][key] for r in per_seed]
+                out[name][key] = {"mean": float(np.mean(values)), "sd": float(np.std(values))}
+    return out
+
+
+def pool_similarity(encoder: FrozenEncoder, train: list[Cell], test: list[Cell], size: int):
+    """How close each test cell is to its nearest training cell, against how close each training
+    cell is to its nearest other training cell. Cells are drawn upright and unscaled on a plain
+    background. Similar distributions mean the split does not separate distinct cells."""
+
+    def draw(cell: Cell) -> np.ndarray:
+        canvas = np.full((size, size), 230, np.uint8)
+        pixels, mask = place(cell.pixels, cell.mask, size, size // 2, size // 2)
+        canvas[mask] = pixels[mask]
+        return canvas
+
+    vectors = encoder.encode([draw(c) for c in train + test])
+    vectors = vectors - vectors.mean(0)
+    vectors /= np.linalg.norm(vectors, axis=1, keepdims=True)
+    tr, te = vectors[: len(train)], vectors[len(train) :]
+    within = tr @ tr.T
+    np.fill_diagonal(within, -1)
+    across = (te @ tr.T).max(1)
+    near = within.max(1)
+    return {
+        "test_to_train_nn_cosine": {q: float(np.quantile(across, v)) for q, v in QUANTILES},
+        "train_to_train_nn_cosine": {q: float(np.quantile(near, v)) for q, v in QUANTILES},
+    }
 
 
 def save_preview(samples, path: Path, count: int = 4) -> None:
@@ -169,31 +240,64 @@ def save_preview(samples, path: Path, count: int = 4) -> None:
     Image.fromarray(np.concatenate(rows, axis=0)).save(path)
 
 
+def save_embeddings(path: Path, train_vecs, test_vecs, train_samples, test_samples) -> None:
+    np.savez_compressed(
+        path,
+        **{f"train_{k}": v for k, v in train_vecs.items()},
+        **{f"test_{k}": v for k, v in test_vecs.items()},
+        train_bins=np.array([b for b, _ in train_samples]),
+        test_bins=np.array([b for b, _ in test_samples]),
+        train_cell_a=np.array([s.cell_a for _, s in train_samples]),
+        test_cell_a=np.array([s.cell_a for _, s in test_samples]),
+    )
+
+
 @tracked
 def run_probe(cfg: ProbeConfig) -> dict:
     cfg.output_dir.mkdir(parents=True, exist_ok=True)
     cells, pool = load_pool(cfg.data_dir)
-    train_cells, test_cells = split_by_image(cells, cfg.test_fraction, cfg.seed)
-    print(f"pool: {len(cells)} free cells, {len(train_cells)} train, {len(test_cells)} test")
-    train_samples = build_samples(train_cells, pool, cfg.train_per_bin, cfg, cfg.seed)
-    test_samples = build_samples(test_cells, pool, cfg.test_per_bin, cfg, cfg.seed + 1)
-    save_preview(test_samples, cfg.output_dir / "preview.png")
+    splits, samples = {}, {}
+    for seed in cfg.seeds:
+        train_cells, test_cells = split_by_image(cells, cfg.test_fraction, seed)
+        splits[seed] = (train_cells, test_cells)
+        samples[seed] = (
+            build_samples(train_cells, pool, cfg.train_per_bin, cfg, 2 * seed),
+            build_samples(test_cells, pool, cfg.test_per_bin, cfg, 2 * seed + 1),
+        )
+        print(f"seed {seed}: {len(train_cells)} train cells, {len(test_cells)} test cells")
+    save_preview(samples[cfg.seeds[0]][1], cfg.output_dir / "preview.png")
     results: dict = {
         "config": json.loads(json.dumps(asdict(cfg), default=str)),
         "pool": {
             "cells": len(cells),
-            "train_cells": len(train_cells),
-            "test_cells": len(test_cells),
+            "split": {str(s): [len(tr), len(te)] for s, (tr, te) in splits.items()},
         },
         "encoders": {},
     }
     for model_id in cfg.encoders:
         encoder = FrozenEncoder(model_id, cfg.device)
-        record = evaluate(
-            centred(encoder, train_samples), centred(encoder, test_samples), test_samples, cfg.seed
-        )
-        results["encoders"][short_name(model_id)] = record
-        print(json.dumps({short_name(model_id): record["all"]}, indent=1))
+        name = short_name(model_id)
+        per_seed = []
+        for seed in cfg.seeds:
+            train_samples, test_samples = samples[seed]
+            train_vecs = centred(encoder, train_samples)
+            test_vecs = centred(encoder, test_samples)
+            save_embeddings(
+                cfg.output_dir / f"embeddings_{name}_seed{seed}.npz",
+                train_vecs,
+                test_vecs,
+                train_samples,
+                test_samples,
+            )
+            train_ids = [s.cell_a for _, s in train_samples]
+            per_seed.append(evaluate(train_vecs, test_vecs, train_ids, test_samples, seed))
+        train_cells, test_cells = splits[cfg.seeds[0]]
+        results["encoders"][name] = {
+            "summary": summarize(per_seed),
+            "pool_similarity": pool_similarity(encoder, train_cells, test_cells, cfg.canvas),
+            "per_seed": {str(s): r for s, r in zip(cfg.seeds, per_seed, strict=True)},
+        }
+        print(json.dumps({name: results["encoders"][name]["summary"]["all"]}, indent=1))
         del encoder
     (cfg.output_dir / "results.json").write_text(json.dumps(results, indent=1))
     return results

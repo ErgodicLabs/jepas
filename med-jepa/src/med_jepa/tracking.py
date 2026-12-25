@@ -89,7 +89,7 @@ def tracked[T: dict](probe: Callable[..., T]) -> Callable[..., T]:
             status = "cancelled" if isinstance(error, KeyboardInterrupt) else "failed"
             run.finish(status, error="".join(traceback.format_exception(error)))
             raise
-        metrics = scalars(result["encoders"])
+        metrics = scalars({k: v["summary"] for k, v in result["encoders"].items()})
         names = sorted(metrics)
         for start in range(0, len(names), MAX_METRICS_PER_CALL):
             run.log(0, metrics={n: metrics[n] for n in names[start : start + MAX_METRICS_PER_CALL]})

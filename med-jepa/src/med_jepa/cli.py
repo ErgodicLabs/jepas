@@ -20,7 +20,7 @@ def main() -> None:
     probe.add_argument("--encoders", default=",".join(DEFAULT_ENCODERS))
     probe.add_argument("--train-per-bin", type=int, default=400)
     probe.add_argument("--test-per-bin", type=int, default=200)
-    probe.add_argument("--seed", type=int, default=0)
+    probe.add_argument("--seeds", default="0,1,2")
     probe.add_argument("--device", default="cuda")
     args = parser.parse_args()
     if args.command == "probe-overlap":
@@ -31,7 +31,7 @@ def main() -> None:
                 encoders=args.encoders.split(","),
                 train_per_bin=args.train_per_bin,
                 test_per_bin=args.test_per_bin,
-                seed=args.seed,
+                seeds=[int(x) for x in args.seeds.split(",")],
                 device=args.device,
             )
         )

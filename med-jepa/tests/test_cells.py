@@ -52,3 +52,13 @@ def test_retrieval_recalls_own_vector():
     vectors = np.eye(4) + 0.01
     result = retrieval(vectors, vectors, ["a", "a", "b", "c"])
     assert result == {"r1": 1.0, "r5": 1.0, "cell_r1": 1.0}
+
+
+def test_ridge_recovers_offset_target():
+    from med_jepa.probe import fit_ridge, ridge_predict
+
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(200, 5))
+    y = x[:, :2] @ np.array([[1.0, 0.0], [0.0, 2.0]]) + 10.0
+    model = fit_ridge(x, y, 1e-3)
+    assert np.allclose(ridge_predict(model, x), y, atol=1e-2)
