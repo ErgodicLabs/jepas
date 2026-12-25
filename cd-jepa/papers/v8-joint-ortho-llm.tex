@@ -1,0 +1,151 @@
+\documentclass[11pt]{article}
+\input{preamble}
+
+\title{CD-JEPA v8: Predictor-Conditioned Readout, Frozen-LLM Ablation, and Stabilized Joint Orthogonal Encoder--LLM Training}
+\author{ErgodicLabs}
+\date{CD-JEPA Technical Report Series --- Paper 8 of 8 (v8)}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+CD-JEPA v6 connected a frozen shared-space encoder to \texttt{Qwen3-4B} via a LoRA readout, but relied on raw entangled panel embeddings without an explicit latent target prediction and degraded on zero-shot Western comics as LoRA adapted to manga phrasing ($41.41 \to 45.98$ \texttt{comix\_val} PPL; $49.90$ \texttt{comix\_test}).
+In \textbf{CD-JEPA v8}, we build directly on our orthogonal direct-sum encoder and factorized \texttt{PageContextPredictor} (v7) to evaluate three design axes across a 6-run controlled 3-shard matrix and a 3-arm 13-shard (\texttt{processed\_v3}) ablation suite:
+(1)~appending the predictor's latent \textsc{SONAR} estimate as one additional prefix token to \texttt{Qwen3-4B};
+(2)~unfreezing the last 4 \textsc{SigLIP2} vision blocks and predictor jointly with the dialogue language-modeling loss alongside a JEPA guardrail; and
+(3)~removing LLM LoRA adapters entirely (\texttt{lora\_rank=0}, 100\% frozen \texttt{Qwen3-4B}).
+On 3 shards, injecting the frozen predictor token drops \texttt{manga\_val} bidirectional infill perplexity by $\mathbf{-3.48}$ PPL ($31.91 \to 28.43$, reproducible within $\pm 0.04$ across seeds) and turns context lift from $-0.06$ into $-1.42$ PPL ($-1.96$ zero-shot on \texttt{comix\_val}), while exposing that pure cosine predictor fine-tuning (\texttt{v8c\_joint}) causes zero-shot \texttt{comix\_val} drift ($44.31$ Ep~1) that disappears when the predictor is frozen (\texttt{v8e\_joint\_frozen\_pred}: $40.30$ PPL, $+6.3$ pp zero-shot HOMO).
+Scaling to all 13 shards with a once-per-optimizer-step $B=32$ JEPA guardrail and \texttt{queue\_infonce} predictor objective yields three headline findings:
+(i)~frozen 13-shard v7 + predictor token (\texttt{v8\_v3\_frozen\_ortho\_pred}, LoRA $r=16$) crushes v6 on every split (\textbf{24.89} \texttt{manga\_val}, \textbf{26.57} \texttt{manga\_test} [$-3.18$], \textbf{38.12} \texttt{comix\_val}, and \textbf{38.52} zero-shot \texttt{comix\_test} [$\mathbf{-11.38}$ PPL vs.\ v6]);
+(ii)~a \textbf{100\% frozen \texttt{Qwen3-4B}} (\texttt{v8\_v3\_projector\_only\_r0}, $r=0$) beats LoRA $r=16$ on zero-shot \texttt{comix\_val} PPL (\textbf{37.72} vs.\ $38.12$, improving monotonically across all 3 epochs) and on generated-text homomorphic round-trip alignment across all four splits; and
+(iii)~stabilized 13-shard joint training (\texttt{v8\_v3\_joint\_fixed}) eliminates the \texttt{v8c} zero-shot regression ($38.17 \to 38.19$ \texttt{comix\_val} PPL, $38.55$ \texttt{comix\_test}), sets a new all-time zero-shot \texttt{comix\_val} HOMO R@1 record of \textbf{97.5\%} ($+1.3$ pp over frozen v7; \textbf{95.8\%} \texttt{comix\_test}), and improves strict $L_2$ encoder retrieval on all four splits.
+\end{abstract}
+
+\section{Architecture and Joint-Training Stabilizations}
+Starting from the orthogonal direct-sum encoder $\EV(I) = [v(I),\, t(I)] \in \R^{768} \oplus \R^{1024}$ and factorized \texttt{PageContextPredictor} $P_{\mathrm{page}}$ from v7, \texttt{JointPrefixProjector} constructs the \texttt{Qwen3-4B} prefix from:
+(a)~spatially pooled masked target-panel ViT patches ($12 \times 12 = 144$ tokens at \texttt{patch\_pool=2}),
+(b)~the target bubble's bounding-box token,
+(c)~other unmasked page-context panel embeddings ($1{,}792$-d $[v_p, t_p]$) and same-panel neighbor embeddings, and
+(d)~optionally, \textbf{one projected token} encoding $P_{\mathrm{page}}$'s predicted \textsc{SONAR} vector for the masked target bubble.
+
+During joint training (\texttt{unfreeze\_layers=4}), gradients from the dialogue cross-entropy loss flow through the projector into the last 4 \textsc{SigLIP2} blocks (learning rate $10^{-6}$), while an auxiliary JEPA guardrail batch maintains homomorphic additivity, visual anchoring, and orthogonal disentanglement.
+An audit of the initial 3-shard joint trainer identified three stability and efficiency bottlenecks that we resolve in our 13-shard ablation suite:
+\begin{enumerate}
+  \item \textbf{Once-per-optimizer-step JEPA guardrail ($B=32$):} Running \texttt{compute\_batch\_losses} inside every microbatch with $B=8$ starved in-batch \textsc{InfoNCE} and \textsc{SIGReg} statistics; moving it to once per optimizer step with \texttt{jepa\_batch\_size=32} preserves total JEPA samples per step while restoring 31 negatives per step, with the vision forward in \texttt{bfloat16} and \textsc{SIGReg}/\textsc{InfoNCE}/\texttt{effective\_rank} eigenvalue math guarded in \texttt{fp32}.
+  \item \textbf{Queue InfoNCE predictor objective (\texttt{pred\_loss\_mode=queue\_infonce}):} Fine-tuning $P_{\mathrm{page}}$ with pure $1 - \cos$ lets predictions mean-hedge and drift on out-of-domain comics; replacing it with $0.5\,\mse + 0.5\,\mathrm{DuplicateAwareInfoNCEQueue}(4096)$ in standardized \textsc{SONAR} units matches v4/v7 predictor training.
+  \item \textbf{Cached frozen execution and direct-sum round-trip evaluation:} Frozen arms reuse cached \texttt{page\_context\_ortho} embeddings and GPU-resident \texttt{panel\_patches\_p2.safetensors}, cache frozen retrieval after Epoch~1, render $[p-2,\, p-1,\, \text{TARGET MASKED},\, p+1]$ page-strip previews, and score 256 greedy generations per split/mode in frozen \textsc{SONAR} space using the text slice \texttt{[:, -1024:]}.
+\end{enumerate}
+
+\section{Controlled 3-Shard Matrix (\texttt{v8a}--\texttt{v8e})}
+Table~\ref{tab:v8_3shard} summarizes the six 3-shard runs on \texttt{processed} (\texttt{v1\_ortho\_dual\_pool} + \texttt{v4\_page\_ortho\_3shard}, 4 epochs, \texttt{batch\_size=32}, \texttt{grad\_accum=4}, LoRA $r=16$).
+Adding the frozen predictor token (\texttt{v8a} $\to$ \texttt{v8b}) produces a $-3.48$ PPL drop on \texttt{manga\_val} ($31.91 \to 28.43$; seed~43 replicates at $28.39$) and expands page-context lift from $-0.06$ to $-1.42$ PPL ($-1.96$ zero-shot on \texttt{comix\_val}).
+Jointly training with a pure-cosine predictor loss (\texttt{v8c\_joint}) degrades zero-shot \texttt{comix\_val} PPL ($44.31$ Ep~1, $41.44$ Ep~4); freezing the predictor (\texttt{v8e\_joint\_frozen\_pred}) eliminates that regression (\textbf{40.30} PPL, $40.06$ Ep~1) while boosting zero-shot \texttt{comix\_val} HOMO R@1 by $+6.3$ pp ($0.600 \to 0.663$).
+Removing the JEPA guardrail (\texttt{v8d\_joint\_nojepa}) leaves \texttt{manga\_val} HOMO drifting down ($0.824 \to 0.821$), confirming the guardrail is required when unfreezing the vision encoder.
+
+\begin{table}[t]
+  \centering
+  \caption{Controlled 3-shard v8 matrix (\texttt{processed}, \texttt{Qwen3-4B} LoRA $r=16$, best checkpoint by \texttt{selection\_ppl}).}
+  \label{tab:v8_3shard}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{lccccccc}
+    \toprule
+    Run & Pred Token & Unfrz & JEPA & Best Ep & \texttt{manga\_val} \texttt{blind} $\to$ \texttt{infill} & \texttt{comix\_val} \texttt{blind} $\to$ \texttt{infill} & HOMO (\texttt{manga} / \texttt{comix}) \\
+    \midrule
+    \texttt{v8a\_frozen} & None & 0 & --- & 4 & $31.97 \to 31.91$ ($-0.06$) & $41.03 \to 40.67$ ($-0.36$) & $0.824$ / $0.600$ \\
+    \texttt{v8b\_frozen\_pred} (s42) & Frozen & 0 & --- & 3 & $29.85 \to \mathbf{28.43}$ ($-1.42$) & $42.44 \to \mathbf{40.47}$ ($-1.96$) & $0.824$ / $0.600$ \\
+    \texttt{v8b\_frozen\_pred} (s43) & Frozen & 0 & --- & 3 & $29.83 \to \mathbf{28.39}$ ($-1.43$) & $42.36 \to 40.81$ ($-1.55$) & $0.824$ / $0.600$ \\
+    \texttt{v8c\_joint} & \texttt{1-cos} & 4 & $w=1, B=8$ & 4 & $29.86 \to 28.44$ ($-1.42$) & $43.18 \to 41.44$ ($-1.74$) & $0.839$ / $0.653$ \\
+    \texttt{v8d\_joint\_nojepa} & \texttt{1-cos} & 4 & $w=0$ & 4 & $29.91 \to \mathbf{28.41}$ ($-1.50$) & $42.48 \to 40.54$ ($-1.94$) & $0.821$ / $0.618$ \\
+    \texttt{v8e\_joint\_frozen\_pred} & Frozen & 4 & $w=1, B=8$ & 3 & $29.99 \to 28.59$ ($-1.40$) & $42.19 \to \mathbf{40.30}$ ($-1.88$) & $\mathbf{0.845}$ / $\mathbf{0.663}$ \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\section{13-Shard Scale-Up and Complementary Ablations}
+Figure~\ref{fig:v8_results} and Tables~\ref{tab:v8_13shard}--\ref{tab:v8_enc} compare our three complementary 13-shard (\texttt{processed\_v3}) arms built on \texttt{v7\_ortho\_dual\_pool\_v3} and \texttt{v7\_page\_ortho\_v3} ($66.6\%$ \texttt{manga\_test} / $38.2\%$ \texttt{comix\_test} infill R@1) against 13-shard \texttt{v6\_jepa\_qwen3\_4b}.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{../assets/v8_joint_and_13shard_results.png}
+  \caption{CD-JEPA v8 overview: (A)~controlled 3-shard matrix (\texttt{v8a}--\texttt{v8e}) showing the $-3.5$ PPL predictor-token jump and \texttt{v8e}'s recovery of zero-shot CoMix PPL + HOMO; (B)~13-shard bidirectional infill PPL vs.\ v6 across all four splits; (C)~13-shard generated-text \texttt{homoRT} and encoder zero-shot HOMO R@1.}
+  \label{fig:v8_results}
+\end{figure}
+
+\begin{table}[t]
+  \centering
+  \caption{13-shard (\texttt{processed\_v3}) four-split perplexity and greedy generated-text \textsc{SONAR} alignment (256 samples/mode) comparing v6 against our three v8 arms.}
+  \label{tab:v8_13shard}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{llccccccc}
+    \toprule
+    Split & Model & \texttt{blind} PPL & \texttt{causal} PPL & \textbf{\texttt{infill} PPL} & Lift & Gen \texttt{cos} & Gen R@1 (10) / $L_2$ & Gen \texttt{homoRT} ($\Delta$) \\
+    \midrule
+    \texttt{manga\_val}
+      & \texttt{v6\_jepa\_qwen3\_4b} (shared, $r=16$) & --- & --- & $26.70$ & --- & --- & --- & --- \\
+      & \texttt{v8\_v3\_frozen\_ortho\_pred} ($r=16$, 3 ep) & $26.79$ & $25.48$ & $\mathbf{24.89}$ & $-1.90$ & $0.394$ & $0.211$ / $\mathbf{0.203}$ & $0.716$ ($+0.149$) \\
+      & \texttt{v8\_v3\_projector\_only\_r0} ($r=0$, 3 ep) & $29.84$ & $28.18$ & $27.45$ & $\mathbf{-2.39}$ & $\mathbf{0.398}$ & $\mathbf{0.230}$ / $0.199$ & $\mathbf{0.724}$ ($+0.157$) \\
+      & \texttt{v8\_v3\_joint\_fixed} (joint, $r=16$, 2 ep) & $28.00$ & $26.74$ & $26.14$ & $-1.86$ & $0.388$ & $0.211$ / $0.180$ & $0.714$ ($+0.151$) \\
+    \midrule
+    \texttt{manga\_test}
+      & \texttt{v6\_jepa\_qwen3\_4b} (shared, $r=16$) & --- & --- & $29.75$ & --- & --- & --- & --- \\
+      & \texttt{v8\_v3\_frozen\_ortho\_pred} ($r=16$, 3 ep) & $28.93$ & $27.26$ & $\mathbf{26.57}$ & $-2.36$ & $\mathbf{0.342}$ & $\mathbf{0.211}$ / $\mathbf{0.207}$ & $0.689$ ($+0.123$) \\
+      & \texttt{v8\_v3\_projector\_only\_r0} ($r=0$, 3 ep) & $32.21$ & $30.32$ & $29.48$ & $\mathbf{-2.73}$ & $\mathbf{0.342}$ & $0.172$ / $0.172$ & $\mathbf{0.692}$ ($+0.126$) \\
+      & \texttt{v8\_v3\_joint\_fixed} (joint, $r=16$, 2 ep) & $30.41$ & $28.83$ & $28.13$ & $-2.28$ & $0.333$ & $0.184$ / $0.188$ & $0.681$ ($+0.121$) \\
+    \midrule
+    \texttt{comix\_val}
+      & \texttt{v6\_jepa\_qwen3\_4b} (Ep~1 / Ep~4) & --- & --- & $41.41$ / $45.98$ & --- & --- & --- & --- \\
+      & \texttt{v8\_v3\_frozen\_ortho\_pred} ($r=16$, Ep~3; Ep~2 $37.63$) & $40.90$ & $38.93$ & $38.12$ & $\mathbf{-2.78}$ & $0.200$ & $0.117$ / $0.121$ & $0.567$ ($+0.064$) \\
+      & \texttt{v8\_v3\_projector\_only\_r0} ($r=0$, 3 ep) & $40.23$ & $38.38$ & $\mathbf{37.72}$ & $-2.51$ & $\mathbf{0.205}$ & $0.129$ / $0.133$ & $\mathbf{0.571}$ ($+0.068$) \\
+      & \texttt{v8\_v3\_joint\_fixed} (joint, $r=16$, 2 ep) & $40.91$ & $39.11$ & $38.19$ & $-2.72$ & $0.201$ & $\mathbf{0.172}$ / $\mathbf{0.137}$ & $0.562$ ($+0.061$) \\
+    \midrule
+    \texttt{comix\_test}
+      & \texttt{v6\_jepa\_qwen3\_4b} (shared, $r=16$) & --- & --- & $49.90$ & --- & --- & --- & --- \\
+      & \texttt{v8\_v3\_frozen\_ortho\_pred} ($r=16$, 3 ep) & $40.90$ & $39.08$ & $\mathbf{38.52}$ & $\mathbf{-2.38}$ & $0.275$ & $\mathbf{0.246}$ / $0.219$ & $0.636$ ($+0.067$) \\
+      & \texttt{v8\_v3\_projector\_only\_r0} ($r=0$, 3 ep) & $40.87$ & $39.50$ & $39.10$ & $-1.77$ & $\mathbf{0.280}$ & $\mathbf{0.246}$ / $\mathbf{0.230}$ & $\mathbf{0.640}$ ($+0.071$) \\
+      & \texttt{v8\_v3\_joint\_fixed} (joint, $r=16$, 2 ep) & $40.51$ & $39.09$ & $38.55$ & $-1.96$ & $0.274$ & $0.215$ / $0.199$ & $0.635$ ($+0.068$) \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\begin{table}[t]
+  \centering
+  \caption{13-shard orthogonal encoder retrieval before (frozen \texttt{v7\_ortho\_dual\_pool\_v3}) and after 2 epochs of stabilized joint training (\texttt{v8\_v3\_joint\_fixed}).}
+  \label{tab:v8_enc}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{llccccc}
+    \toprule
+    Split & Encoder & HOMO 1-in-10 & HOMO 1-in-50 & Strict $L_2$ (10 / 50) & No-Mask 1-Bub & $v_{\mathrm{inv}}$ / $t_{\mathrm{zero}}$ \\
+    \midrule
+    \texttt{manga\_val} & Frozen v7 / \textbf{Joint v8} & $0.973$ / $\mathbf{0.973}$ & $0.945$ / $\mathbf{0.947}$ & $0.817, 0.699$ / $\mathbf{0.821, 0.701}$ & $0.959$ / $\mathbf{0.962}$ & $0.998, 0.028$ / $\mathbf{0.998, 0.027}$ \\
+    \texttt{manga\_test} & Frozen v7 / \textbf{Joint v8} & $0.955$ / $\mathbf{0.956}$ & $\mathbf{0.915}$ / $0.914$ & $0.787, 0.675$ / $\mathbf{0.789, 0.680}$ & $0.947$ / $\mathbf{0.947}$ & $0.998, 0.034$ / $0.997, 0.034$ \\
+    \texttt{comix\_val} (0-shot) & Frozen v7 / \textbf{Joint v8} & $0.962$ / $\mathbf{0.975}$ & $0.871$ / $\mathbf{0.878}$ & $0.501, 0.296$ / $\mathbf{0.504, 0.309}$ & $0.910$ / $\mathbf{0.910}$ & $0.992, 0.085$ / $0.992, 0.085$ \\
+    \texttt{comix\_test} (0-shot) & Frozen v7 / \textbf{Joint v8} & $0.954$ / $\mathbf{0.958}$ & $0.883$ / $\mathbf{0.890}$ & $0.575, 0.390$ / $\mathbf{0.578, 0.395}$ & $0.890$ / $\mathbf{0.890}$ & $0.993, 0.099$ / $0.993, 0.099$ \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth,height=0.80\textheight,keepaspectratio]{../assets/v8_v3_frozen_ortho_pred_page_strip.png}
+  \caption{Page-strip contextual qualitative decodes for \texttt{v8\_v3\_frozen\_ortho\_pred} showing unmasked neighbors $[p-2, p-1, p+1]$ around the fully masked target panel $p$ (red box). Sampled ($T=0.8$) infills track scene stakes even zero-shot on Western comics (Row~5 gunpoint ambush), while greedy decoding still exhibits generic template collapse.}
+  \label{fig:v8_strip_frozen}
+\end{figure}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth,height=0.80\textheight,keepaspectratio]{../assets/v8_v3_projector_only_r0_page_strip.png}
+  \caption{Page-strip contextual qualitative decodes for \texttt{v8\_v3\_projector\_only\_r0} (100\% frozen \texttt{Qwen3-4B}, \texttt{lora\_rank=0}). Removing LoRA improves zero-shot \texttt{comix\_val} PPL ($37.72$) and \textsc{SONAR} round-trip alignment while revealing that greedy mode-collapse persists from the compressed latent bottleneck itself.}
+  \label{fig:v8_strip_r0}
+\end{figure}
+
+\section{Discussion and Open Limitations}
+\begin{enumerate}
+  \item \textbf{Predictor-token conditioning is the single largest readout lever.} Combining v7's orthogonal encoder with its $66.6\%$ \texttt{PageContextPredictor} token drops \texttt{manga\_test} PPL by $-3.18$ and zero-shot \texttt{comix\_test} PPL by $\mathbf{-11.38}$ relative to v6, with $-1.9$ to $-2.8$ PPL monotonic context lifts on every split.
+  \item \textbf{Frozen LLM ($r=0$) separates visual grounding from style adaptation.} With zero LLM weight updates, \texttt{v8\_v3\_projector\_only\_r0} achieves the best zero-shot \texttt{comix\_val} PPL (\textbf{37.72}, monotonically improving across all 3 epochs) and the highest generated-text \texttt{homoRT} on every split, isolating LoRA's $2.5$ PPL manga advantage as lexical style fitting.
+  \item \textbf{Stabilized joint training improves the encoder without breaking zero-shot readout.} With \texttt{queue\_infonce} and once-per-step $B=32$ JEPA guardrails, \texttt{v8\_v3\_joint\_fixed} pushes zero-shot \texttt{comix\_val} HOMO R@1 to a new all-time high of \textbf{97.5\%} ($+1.3$ pp over frozen v7), improves strict $L_2$ retrieval across all 4 splits, and matches frozen \texttt{comix\_test} PPL ($38.55$ vs.\ $38.52$) while raising zero-shot \texttt{comix\_val} generated Cloze R@1 to \textbf{17.2\%}.
+  \item \textbf{Honest qualitative limit: greedy decoding vs.\ compressed context.} Visual inspection of Figures~\ref{fig:v8_strip_frozen}--\ref{fig:v8_strip_r0} confirms that $T=0.8$ sampling tracks emotional stakes across unseen comic styles, whereas greedy decoding ($T=0$) still reverts to high-frequency generic templates and cannot reproduce literal proper nouns from neighboring panels because context panels enter only as compressed 1,792-d latent embeddings.
+\end{enumerate}
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+\end{document}

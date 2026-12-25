@@ -302,6 +302,7 @@ def evaluate_llm_mode_ppl(
     batch_size: int = 64,
     num_workers: int = 4,
     max_target_tokens: int = 64,
+    context_subdir: str = "page_context",
 ) -> dict[str, float]:
     projector.eval()
     llm.eval()
@@ -312,6 +313,7 @@ def evaluate_llm_mode_ppl(
         mode=mode,
         sonar_scale=projector.config.sonar_scale,
         skip_image=use_cache,
+        context_subdir=context_subdir,
     )
     loader = DataLoader(
         ds,
@@ -461,6 +463,7 @@ def generate_llm_qualitative_preview(
     device: torch.device,
     panel_patches: torch.Tensor | None = None,
     vision_model: torch.nn.Module | None = None,
+    context_subdir: str = "page_context",
 ) -> list[dict[str, Any]]:
     projector.eval()
     llm.eval()
@@ -477,6 +480,7 @@ def generate_llm_qualitative_preview(
                 mode=mode,
                 sonar_scale=projector.config.sonar_scale,
                 skip_image=use_cache,
+                context_subdir=context_subdir,
             )
             bidx_to_ds = {int(b): i for i, b in enumerate(ds.split_bubble_indices)}
             sp_bids = [b for s, b in qual_items if s == sp]

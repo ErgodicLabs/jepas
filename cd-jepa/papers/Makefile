@@ -5,7 +5,8 @@ PAPERS = \
 	v4-page-context \
 	v5-rectified-flow \
 	v6-vljepa-llm-readout \
-	v7-orthogonal-direct-sum
+	v7-orthogonal-direct-sum \
+	v8-joint-ortho-llm
 
 BUILD_DIR = build
 

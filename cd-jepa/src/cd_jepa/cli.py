@@ -1,5 +1,6 @@
 import argparse
 import json
+from dataclasses import fields
 from importlib.metadata import version
 from pathlib import Path
 
@@ -33,6 +34,7 @@ from cd_jepa.train_flow import (
     run_eval_flow_epoch,
     run_train_flow,
 )
+from cd_jepa.train_joint import JointTrainConfig, run_eval_joint, run_train_joint
 from cd_jepa.train_llm import LlmTrainConfig, run_eval_llm, run_train_llm
 from cd_jepa.train_page import PageTrainConfig, run_eval_page, run_train_page
 
@@ -269,6 +271,30 @@ def handle_eval_flow_epoch(args: argparse.Namespace) -> None:
         run_preview=args.run_preview,
         sonar_decoder_id=args.sonar_decoder_id,
     )
+
+
+def handle_eval_joint(args: argparse.Namespace) -> None:
+    run_eval_joint(
+        checkpoint_path=args.checkpoint,
+        processed_dir=args.processed_dir,
+        output_dir=args.output_dir or args.checkpoint.parent,
+        splits=tuple(args.splits),
+        batch_size=args.batch_size,
+        num_workers=args.num_workers,
+        context_subdir=args.context_subdir,
+        patch_cache=args.patch_cache,
+        gen_eval_count=args.gen_eval_count,
+    )
+
+
+def handle_train_joint(args: argparse.Namespace) -> None:
+    names = {f.name for f in fields(JointTrainConfig)} - {"output_dir"}
+    cfg = JointTrainConfig(
+        output_dir=args.runs_dir / args.run_name,
+        **{k: v for k, v in vars(args).items() if k in names},
+    )
+    best_path = run_train_joint(cfg)
+    print(f"Joint training complete. Best checkpoint: {best_path}")
 
 
 def handle_eval_llm(args: argparse.Namespace) -> None:
@@ -731,6 +757,21 @@ def generate_eval_cli() -> argparse.ArgumentParser:
     eval_llm.add_argument("--seed", type=int, default=42)
     eval_llm.set_defaults(func=handle_eval_llm)
 
+    eval_joint = subparsers.add_parser(
+        "joint",
+        help="Evaluate a v8 jointly trained encoder and decoder (PPL, retrieval, SONAR).",
+    )
+    eval_joint.add_argument("--checkpoint", type=Path, required=True)
+    eval_joint.add_argument("--processed-dir", type=Path, default=DEFAULT_DATA_DIR / "processed")
+    eval_joint.add_argument("--output-dir", type=Path, default=None)
+    eval_joint.add_argument("--splits", nargs="+", default=list(EVAL_SPLITS))
+    eval_joint.add_argument("--batch-size", type=int, default=32)
+    eval_joint.add_argument("--num-workers", type=int, default=4)
+    eval_joint.add_argument("--context-subdir", type=str, default=None)
+    eval_joint.add_argument("--patch-cache", type=Path, default=None)
+    eval_joint.add_argument("--gen-eval-count", type=int, default=0)
+    eval_joint.set_defaults(func=handle_eval_joint)
+
     plot_llm = subparsers.add_parser(
         "plot-llm",
         help="Render v6 VL-JEPA LLM decoder training curves, 4-split PPL, and SONAR check plots.",
@@ -936,6 +977,30 @@ def generate_train_llm_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def generate_train_joint_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Train the v8 CD-JEPA encoder and the LoRA LLM decoder together."
+    )
+    parser.add_argument("--run-name", type=str, required=True)
+    parser.add_argument("--backbone-checkpoint", type=Path, required=True)
+    parser.add_argument("--processed-dir", type=Path, default=DEFAULT_DATA_DIR / "processed")
+    parser.add_argument("--runs-dir", type=Path, default=DEFAULT_RUNS_DIR)
+    for f in fields(JointTrainConfig):
+        flag = "--" + f.name.replace("_", "-")
+        if f.name in ("processed_dir", "backbone_checkpoint", "output_dir"):
+            continue
+        if f.name in ("predictor_checkpoint", "patch_cache"):
+            parser.add_argument(flag, type=Path, default=None)
+        elif f.name == "context_subdir":
+            parser.add_argument(flag, type=str, default=None)
+        elif isinstance(f.default, bool):
+            parser.add_argument(flag, action="store_true")
+        else:
+            parser.add_argument(flag, type=type(f.default), default=f.default)
+    parser.set_defaults(func=handle_train_joint)
+    return parser
+
+
 def generate_infer_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Run zero-shot CD-JEPA visual prediction and homomorphic probes on any image."
@@ -1021,6 +1086,14 @@ def generate_cli() -> argparse.ArgumentParser:
         parents=[train_llm_parser],
         add_help=False,
         help=train_llm_parser.description,
+    )
+
+    train_joint_parser = generate_train_joint_parser()
+    subparsers.add_parser(
+        "train-joint",
+        parents=[train_joint_parser],
+        add_help=False,
+        help=train_joint_parser.description,
     )
 
     eval_parser = generate_eval_cli()

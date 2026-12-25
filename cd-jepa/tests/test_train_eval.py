@@ -240,7 +240,7 @@ def test_dual_pool_clones_pretrained_vision_head() -> None:
         def forward(self, x: torch.Tensor) -> torch.Tensor:
             return self.proj(x.mean(dim=1))
 
-    backbone.head = MeanHead()  # type: ignore[attr-defined]
+    backbone.head = MeanHead()
     cfg = CDJepaConfig(
         sonar_dim=64,
         visual_dim=48,
