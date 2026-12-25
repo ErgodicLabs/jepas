@@ -54,4 +54,13 @@ uv run mypy cd-jepa/src cd-jepa/tests
 uv run pytest -q cd-jepa/tests
 ```
 
+When touching `med-jepa/`, run from the repository root:
+
+```sh
+uv run ruff check med-jepa/src med-jepa/tests
+uv run ruff format --check med-jepa/src med-jepa/tests
+uv run mypy med-jepa/src med-jepa/tests
+uv run pytest -q med-jepa/tests
+```
+
 As new experiments and tooling are added, record their exact lint, format, type-check, and test commands here and run every applicable check before committing.

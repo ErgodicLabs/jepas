@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "cd-jepa",
+    "med-jepa",
 ]
 
 [dependency-groups]
@@ -16,7 +17,7 @@ dev = [
 ]
 
 [tool.uv.workspace]
-members = ["cd-jepa"]
+members = ["cd-jepa", "med-jepa"]
 
 [[tool.uv.index]]
 name = "pytorch-cu130"
@@ -25,6 +26,7 @@ explicit = true
 
 [tool.uv.sources]
 cd-jepa = { workspace = true }
+med-jepa = { workspace = true }
 runtrack = { git = "https://github.com/hmmrlabs/runtrack", rev = "1464b44605971083025e69d24cf3a7f69b9c9ac5" }
 torch = [
     { index = "pytorch-cu130", marker = "sys_platform == 'linux'" },
