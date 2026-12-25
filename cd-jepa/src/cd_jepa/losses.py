@@ -109,6 +109,7 @@ def inbatch_infonce_loss(
 
 def effective_rank(embeddings: torch.Tensor) -> float:
     x = embeddings.detach().float()
+    # Callers may hold a bf16 autocast, which would downcast the Gram matmul; eigvalsh has no bf16.
     with torch.amp.autocast(device_type=x.device.type, enabled=False):
         centered = x - x.mean(dim=0, keepdim=True)
         # Use eigvalsh on the smaller Gram matrix to avoid gesdd NaNs on rank-deficient inputs.
