@@ -6,7 +6,7 @@ Port of the CD-JEPA idea to medical images. CD-JEPA trains an image encoder so t
 
 | Stage | Question | Status |
 | :--- | :--- | :--- |
-| S0 overlap probe | Does `full - without_A ~ only_A` already hold in frozen encoder spaces, with no training? | Run on SigLIP 2 and DINOv2: no for SigLIP 2, partly for DINOv2; MedSigLIP pending |
+| S0 overlap probe | Does `full - without_A ~ only_A` already hold in frozen encoder spaces, with no training? | Code ready; results below |
 | E1 | Train a predictor for the hidden cell in MedSigLIP space; compare with no predictor and a masked autoencoder (MAE) | Planned |
 | E2 | The same in Gemma 4's encoder (MedGemma 2): does medical pretraining matter? | Planned |
 | E3 | MedGemma reads out predicted embeddings as findings text | Planned |
@@ -71,6 +71,6 @@ The `without_a` control stays at chance (at most 0.020) for every encoder and bi
 - **The algebra does not hold zero-shot in the SigLIP 2 spaces.** Subtracting the cell-removed image makes recovery worse than using the full image as is (0.12 to 0.26 against 0.32 to 0.58 for the base model). DINOv2 is closer to additive: subtraction beats the full image when the cells do not touch (0.615 against 0.545) and falls to 0.22 at 0.5 to 0.7 overlap.
 - **Sums overshoot.** `additivity_cosine` is about 0.93 for every encoder, but the relative error `|c(full) - c(without_A) - c(only_A)| / |c(full)|` is about 1.0: two cells do not add up to the sum of their embeddings. Both readings point the same way as CD-JEPA, where the homomorphism held only after training the vision encoder and its projection. E1 should train the encoder and projection, not only a predictor on frozen features.
 - **A linear predictor helps a little.** Ridge beats the full image in most bins (for example 0.520 against 0.320 at 0.2 to 0.35 overlap, SigLIP 2 base), so there is learnable signal about the hidden cell. The chosen penalty sat at the top of the grid (1000) for all three encoders, so the grid needs to go higher.
-- **The larger SigLIP 2 model is worse than the base model** on every query.
+- **The larger SigLIP 2 model is worse than the base model** in most bins. Pooled over all 1,000 test samples, recall at 1 is 0.227 against 0.259 for `full`, 0.034 against 0.074 for `subtract`, and 0.186 against 0.301 for `ridge`.
 
 Limits: one seed; 88 cells, which the challenge built from a small set of real cells; cells cover a small part of the 384 x 384 canvas; cosine on vectors that share a large common component. MedSigLIP is not yet measured.
